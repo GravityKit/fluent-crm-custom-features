@@ -16,7 +16,16 @@ class FakeSubscriber {
 		$this->user_id = $user_id;
 	}
 
+	public $fields = [];
+
 	public function getWpUserId() {
 		return $this->user_id;
+	}
+
+	public function custom_fields() {
+		if ( $this->fields instanceof \Throwable ) {
+			throw $this->fields;
+		}
+		return $this->fields;
 	}
 }

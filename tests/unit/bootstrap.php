@@ -36,6 +36,26 @@ function esc_url_raw( $url ) {
 	return (string) $url;
 }
 
+$GLOBALS['test_options'] = [];
+$GLOBALS['test_apply_filters'] = [];
+
+function get_option( $name, $default = false ) {
+	if ( isset( $GLOBALS['test_options_throw'] ) && $GLOBALS['test_options_throw'] ) {
+		throw new \RuntimeException( 'get_option failed' );
+	}
+	return array_key_exists( $name, $GLOBALS['test_options'] ) ? $GLOBALS['test_options'][ $name ] : $default;
+}
+
+/**
+ * Runs callbacks set in $GLOBALS['test_apply_filters'][ $hook ].
+ */
+function apply_filters( $hook, $value ) {
+	foreach ( $GLOBALS['test_apply_filters'][ $hook ] ?? [] as $callback ) {
+		$value = $callback( $value );
+	}
+	return $value;
+}
+
 function add_filter( $hook, $callback, $priority = 10, $args = 1 ) {
 	$GLOBALS['test_filters'][ $hook ][] = [ $callback, $priority, $args ];
 	return true;
@@ -72,5 +92,5 @@ function edd_get_customer_by( $field, $value ) {
 // The merge tag logs errors it swallows; keep them out of the test output.
 ini_set( 'error_log', sys_get_temp_dir() . '/fccf-unit-error.log' );
 
-require __DIR__ . '/FakeLicenseSource.php';
+require __DIR__ . '/FakeLicenseRepository.php';
 require __DIR__ . '/FakeSubscriber.php';

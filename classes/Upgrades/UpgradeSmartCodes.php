@@ -1,0 +1,290 @@
+<?php
+/**
+ * FluentCRM merge tags for license upgrades: {{gk_upgrade.<target>.<key>|default}}.
+ *
+ * @package CustomCRM
+ */
+
+namespace CustomCRM\Upgrades;
+
+/**
+ * Adapter between FluentCRM's smart code parser and UpgradeOfferResolver.
+ *
+ * Keys per target: url, url_code.<CODE>, option_name, current_product, upgrade_cost, intro.
+ * Top-level key: thanks_years. Both {{…}} and ##…## forms work; FluentCRM's parser treats them alike.
+ *
+ * Runs inside campaign sends, so parseSmartCode() never throws and always returns a string: an
+ * unknown target or key, a store without Software Licensing, the kill switch, or any error gives
+ * the tag's default value.
+ */
+class UpgradeSmartCodes {
+
+	/** Merge tag group. */
+	const GROUP = 'gk_upgrade';
+
+	/** Option that, when truthy, makes every tag return its default. */
+	const KILL_SWITCH_OPTION = 'customcrm_upgrade_tags_disabled';
+
+	/** Key prefix for the URL with a discount code. */
+	const CODE_PREFIX = 'url_code.';
+
+	/** Contact field holding "N years with us". */
+	const YEARS_FIELD = 'customer_years';
+
+	/** Keys each target answers. */
+	const TARGET_KEYS = [ 'url', 'option_name', 'current_product', 'upgrade_cost', 'intro' ];
+
+	/**
+	 * License data.
+	 *
+	 * @var LicenseRepository
+	 */
+	private $repository;
+
+	/**
+	 * Finds offers.
+	 *
+	 * @var UpgradeOfferResolver
+	 */
+	private $resolver;
+
+	/**
+	 * Offer per "subscriber_id:target" for this request (false = none).
+	 *
+	 * @var array<string,UpgradeOffer|false>
+	 */
+	private $memo = [];
+
+	/**
+	 * Sets the repository and resolver.
+	 *
+	 * @param LicenseRepository|null    $repository License data; EDD Software Licensing when null.
+	 * @param UpgradeOfferResolver|null $resolver   Resolver; built on $repository when null.
+	 */
+	public function __construct( ?LicenseRepository $repository = null, ?UpgradeOfferResolver $resolver = null ) {
+		$this->repository = $repository ? $repository : new LicenseUpgradeRepository();
+		$this->resolver   = $resolver ? $resolver : new UpgradeOfferResolver( $this->repository );
+	}
+
+	/**
+	 * Lists the group in the editor and handles its tags.
+	 *
+	 * Registered even without Software Licensing: an unhandled group would print the raw tag into
+	 * the email, while this returns each tag's default.
+	 *
+	 * @return void
+	 */
+	public function register(): void {
+		add_filter( 'fluent_crm/smartcode_groups', [ $this, 'addSmartCodeGroup' ], 100 );
+		add_filter( 'fluent_crm/smartcode_group_callback_' . self::GROUP, [ $this, 'parseSmartCode' ], 10, 4 );
+	}
+
+	/**
+	 * Adds the group to the editor's merge tag list.
+	 *
+	 * @param mixed $groups Merge tag groups.
+	 * @return mixed
+	 */
+	public function addSmartCodeGroup( $groups ) {
+		if ( ! is_array( $groups ) ) {
+			return $groups;
+		}
+
+		try {
+			$shortcodes = [];
+
+			foreach ( UpgradeTargets::all() as $slug => $target ) {
+				$prefix = '{{' . self::GROUP . '.' . $slug . '.';
+				$label  = is_array( $target ) && isset( $target['label'] ) ? (string) $target['label'] : (string) $slug;
+
+				/* translators: %s: upgrade target, e.g. "Lifetime All Access". */
+				$shortcodes[ '##' . self::GROUP . '.' . $slug . '.url##' ] = sprintf( __( '%s: upgrade URL', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ '##' . self::GROUP . '.' . $slug . '.url_code.CODE##' ] = sprintf( __( '%s: upgrade URL with a discount code (replace CODE)', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'option_name}}' ] = sprintf( __( '%s: option offered', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'current_product}}' ] = sprintf( __( '%s: current product and plan', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'upgrade_cost}}' ] = sprintf( __( '%s: upgrade price before discount', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'intro|Sentence for non-customers}}' ] = sprintf( __( '%s: intro for license holders', 'fluent-crm-custom-features' ), $label );
+			}
+
+			$shortcodes[ '{{' . self::GROUP . '.thanks_years|}}' ] = __( '"Thanks for N years with us." (empty when unknown)', 'fluent-crm-custom-features' );
+
+			$groups[] = [
+				'key'        => self::GROUP,
+				'title'      => __( 'License Upgrades', 'fluent-crm-custom-features' ),
+				'shortcodes' => $shortcodes,
+			];
+		} catch ( \Throwable $e ) {
+			self::logError( 'addSmartCodeGroup', $e );
+		}
+
+		return $groups;
+	}
+
+	/**
+	 * FluentCRM callback for {{gk_upgrade.*}}. Always a string; never throws.
+	 *
+	 * @param string $code          Full merge tag.
+	 * @param string $value_key     Part after the group, before the pipe.
+	 * @param string $default_value Value after the pipe.
+	 * @param mixed  $subscriber    FluentCRM Subscriber.
+	 * @return string
+	 */
+	public function parseSmartCode( $code, $value_key, $default_value, $subscriber ) {
+		$fallback = is_scalar( $default_value ) ? (string) $default_value : '';
+
+		try {
+			$value = $this->resolve( is_scalar( $value_key ) ? trim( (string) $value_key ) : '', $fallback, $subscriber );
+		} catch ( \Throwable $e ) {
+			self::logError( 'parseSmartCode', $e );
+			return $fallback;
+		}
+
+		if ( null !== $value ) {
+			return $value;
+		}
+
+		$is_previewing = defined( 'FLUENTCRM_PREVIEWING_EMAIL' );
+
+		return $is_previewing ? (string) __( 'Dynamic text will be available in the real email', 'fluent-crm-custom-features' ) : $fallback;
+	}
+
+	/**
+	 * Value for a key.
+	 *
+	 * @param string $value_key  Key after the group.
+	 * @param string $fallback   Default value.
+	 * @param mixed  $subscriber FluentCRM Subscriber.
+	 * @return string|null Null when the contact has no upgrade to show.
+	 */
+	private function resolve( string $value_key, string $fallback, $subscriber ): ?string {
+		$is_disabled = (bool) get_option( self::KILL_SWITCH_OPTION );
+
+		if ( $is_disabled ) {
+			return $fallback;
+		}
+
+		if ( 'thanks_years' === $value_key ) {
+			$sentence = UpgradeCopy::thanksYears( self::contactField( $subscriber, self::YEARS_FIELD ) );
+
+			return null !== $sentence ? $sentence : $fallback;
+		}
+
+		$parts  = explode( '.', $value_key, 2 );
+		$target = UpgradeTargets::get( $parts[0] );
+		$key    = $parts[1] ?? '';
+
+		$is_code_key = 0 === strpos( $key, self::CODE_PREFIX );
+		$is_known    = $is_code_key || in_array( $key, self::TARGET_KEYS, true );
+
+		if ( ! $target || ! $is_known || ! is_object( $subscriber ) ) {
+			return $fallback;
+		}
+
+		$is_available = $this->repository->isAvailable();
+
+		if ( ! $is_available ) {
+			return $fallback;
+		}
+
+		$offer = $this->offerFor( $subscriber, $parts[0], $target );
+
+		if ( ! $offer ) {
+			return null;
+		}
+
+		if ( $is_code_key ) {
+			$discount = self::sanitizeCode( substr( $key, strlen( self::CODE_PREFIX ) ) );
+
+			return '' === $discount ? $offer->url : add_query_arg( 'discount', $discount, $offer->url );
+		}
+
+		switch ( $key ) {
+			case 'url':
+				return $offer->url;
+			case 'option_name':
+				return esc_html( $offer->option_name );
+			case 'current_product':
+				return '' === $offer->current_product ? null : esc_html( $offer->current_product );
+			case 'upgrade_cost':
+				return '' === $offer->upgrade_cost ? null : $offer->upgrade_cost;
+			case 'intro':
+				return UpgradeCopy::intro( (string) $target['intro_holder'], $offer );
+		}
+
+		return $fallback;
+	}
+
+	/**
+	 * The offer for a subscriber and target, memoized per request.
+	 *
+	 * @param object              $subscriber FluentCRM Subscriber.
+	 * @param string              $slug       Target slug.
+	 * @param array<string,mixed> $target     Target.
+	 * @return UpgradeOffer|null
+	 */
+	private function offerFor( $subscriber, string $slug, array $target ): ?UpgradeOffer {
+		$subscriber_id = isset( $subscriber->id ) ? (int) $subscriber->id : 0;
+		$memo_key      = $subscriber_id . ':' . $slug;
+		$can_memo      = $subscriber_id > 0;
+
+		if ( $can_memo && array_key_exists( $memo_key, $this->memo ) ) {
+			$memoized = $this->memo[ $memo_key ];
+			return $memoized ? $memoized : null;
+		}
+
+		$user_id = method_exists( $subscriber, 'getWpUserId' ) ? (int) $subscriber->getWpUserId() : 0;
+		$email   = isset( $subscriber->email ) ? (string) $subscriber->email : '';
+		$offer   = $this->resolver->resolve( $target, $user_id, $email );
+
+		if ( $can_memo ) {
+			$this->memo[ $memo_key ] = $offer ? $offer : false;
+		}
+
+		return $offer;
+	}
+
+	/**
+	 * A contact custom field through FluentCRM's API, or null.
+	 *
+	 * @param mixed  $subscriber FluentCRM Subscriber.
+	 * @param string $slug       Field slug.
+	 * @return mixed
+	 */
+	private static function contactField( $subscriber, string $slug ) {
+		$has_api = is_object( $subscriber ) && method_exists( $subscriber, 'custom_fields' );
+
+		if ( ! $has_api ) {
+			return null;
+		}
+
+		$fields = $subscriber->custom_fields();
+
+		return is_array( $fields ) && isset( $fields[ $slug ] ) ? $fields[ $slug ] : null;
+	}
+
+	/**
+	 * Keeps a discount code to letters, digits, underscores and hyphens, as EDD does.
+	 *
+	 * @param string $code Raw code.
+	 * @return string
+	 */
+	public static function sanitizeCode( string $code ): string {
+		return (string) preg_replace( '/[^A-Za-z0-9_-]/', '', $code );
+	}
+
+	/**
+	 * Logs a swallowed error, in EddCartTracking::logError()'s format.
+	 *
+	 * @param string     $where Method.
+	 * @param \Throwable $e     Error.
+	 * @return void
+	 */
+	private static function logError( string $where, \Throwable $e ): void {
+		error_log( sprintf( '[fluent-crm-custom-features] gk_upgrade %s: %s in %s:%d', $where, $e->getMessage(), $e->getFile(), $e->getLine() ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+	}
+}

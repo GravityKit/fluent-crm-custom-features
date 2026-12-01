@@ -1,19 +1,21 @@
 <?php
 /**
- * EDD Software Licensing data for the Lifetime upgrade merge tag.
+ * EDD Software Licensing data for the upgrade merge tags.
  *
  * @package CustomCRM
  */
 
-namespace CustomCRM\Lifetime;
+namespace CustomCRM\Upgrades;
 
 /**
- * Reads customers, licenses and upgrade paths from EDD and Software Licensing. Read-only.
+ * Read-only access to customers, licenses, upgrade paths, prices and upgrade costs.
  */
-class EddLicenseSource implements LicenseSource {
+class LicenseUpgradeRepository implements LicenseRepository {
 
 	/**
 	 * Whether EDD and Software Licensing are loaded.
+	 *
+	 * Same functions EddUpgradeCartDriver::isAvailable() needs, plus the lookups used here.
 	 *
 	 * @return bool
 	 */
@@ -23,8 +25,10 @@ class EddLicenseSource implements LicenseSource {
 			'edd_software_licensing',
 			'edd_sl_get_license_upgrades',
 			'edd_sl_get_license_upgrade_url',
+			'edd_sl_get_license_upgrade_cost',
 			'edd_get_variable_prices',
 			'edd_get_price_option_name',
+			'edd_has_variable_prices',
 			'edd_currency_filter',
 			'edd_format_amount',
 		];
@@ -66,19 +70,21 @@ class EddLicenseSource implements LicenseSource {
 	}
 
 	/**
-	 * Top-level licenses in an eligible status.
+	 * Top-level licenses in one of the statuses.
 	 *
-	 * @param int $customer_id EDD customer ID.
+	 * @param int      $customer_id EDD customer ID.
+	 * @param string[] $statuses    License statuses.
 	 * @return array<int,array{id:int,status:string,activation_limit:int,activation_count:int}>
 	 */
-	public function getLicenses( int $customer_id ): array {
+	public function getLicenses( int $customer_id, array $statuses ): array {
 		global $wpdb;
 
-		if ( $customer_id <= 0 ) {
+		$statuses = array_values( array_filter( array_map( 'strval', $statuses ) ) );
+
+		if ( $customer_id <= 0 || ! $statuses ) {
 			return [];
 		}
 
-		$statuses     = LifetimeUpgradeLink::ELIGIBLE_STATUSES;
 		$placeholders = implode( ',', array_fill( 0, count( $statuses ), '%s' ) );
 		$table        = $wpdb->prefix . 'edd_licenses';
 
@@ -111,19 +117,20 @@ class EddLicenseSource implements LicenseSource {
 	 * @param int $license_id License ID.
 	 * @return array<int|string,array<string,mixed>>
 	 */
-	public function getUpgrades( int $license_id ): array {
-		$upgrades = edd_sl_get_license_upgrades( $license_id );
+	public function getUpgradePaths( int $license_id ): array {
+		$paths = edd_sl_get_license_upgrades( $license_id );
 
-		return is_array( $upgrades ) ? $upgrades : [];
+		return is_array( $paths ) ? $paths : [];
 	}
 
 	/**
-	 * Lifetime All Access Pass prices.
+	 * Variable prices of a download.
 	 *
+	 * @param int $download_id Download ID.
 	 * @return array<int|string,array<string,mixed>>
 	 */
-	public function getLifetimePrices(): array {
-		$prices = edd_get_variable_prices( LifetimeUpgradeLink::LIFETIME_DOWNLOAD_ID );
+	public function getPrices( int $download_id ): array {
+		$prices = edd_get_variable_prices( $download_id );
 
 		return is_array( $prices ) ? $prices : [];
 	}
@@ -160,7 +167,7 @@ class EddLicenseSource implements LicenseSource {
 		$has_price   = null !== $price_id && '' !== $price_id && false !== $price_id;
 		$price_name  = '';
 
-		if ( $has_price && function_exists( 'edd_has_variable_prices' ) && edd_has_variable_prices( $download_id ) ) {
+		if ( $has_price && edd_has_variable_prices( $download_id ) ) {
 			$price_name = (string) edd_get_price_option_name( $download_id, (int) $price_id );
 		}
 
@@ -168,17 +175,13 @@ class EddLicenseSource implements LicenseSource {
 	}
 
 	/**
-	 * Software Licensing's upgrade cost.
+	 * Software Licensing's upgrade cost, the amount its upgrade handler puts in the cart.
 	 *
 	 * @param int $license_id License ID.
 	 * @param int $upgrade_id Upgrade path ID.
 	 * @return float|null
 	 */
 	public function getUpgradeCost( int $license_id, int $upgrade_id ): ?float {
-		if ( ! function_exists( 'edd_sl_get_license_upgrade_cost' ) ) {
-			return null;
-		}
-
 		$cost = edd_sl_get_license_upgrade_cost( $license_id, $upgrade_id );
 
 		return is_numeric( $cost ) ? (float) $cost : null;
