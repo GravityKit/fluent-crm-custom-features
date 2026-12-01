@@ -53,6 +53,27 @@ class DiscountCodeKeysTest extends TestCase {
 		$this->assertStringContainsString( 'for &#36;2,738.48 with your &#36;100.00 off (you save &#36;100.00).', $this->parse( 'lifetime.intro_code.FLAT100' ) );
 	}
 
+	public function test_flat_label_is_the_saving_when_the_code_exceeds_the_price(): void {
+		$this->holder();
+		$this->repo->discounts['FLAT5000'] = [ 'type' => 'flat', 'amount' => 5000.0 ];
+
+		$this->assertStringContainsString( 'for &#36;0.00 with your &#36;2,838.48 off (you save &#36;2,838.48).', $this->parse( 'lifetime.intro_code.FLAT5000' ) );
+	}
+
+	public function test_discount_memo_is_per_customer(): void {
+		$this->holder();
+		$this->repo->customers_by_user[12] = 8;
+		$this->repo->addLicense( 8, 600, 'active', 3 );
+		$this->repo->costs[600] = 2838.48;
+		$tags = new UpgradeSmartCodes( $this->repo );
+
+		$tags->parseSmartCode( '', 'lifetime.saving_code.BFPRO25', 'D', new FakeSubscriber( 1, 'a@example.com', 11 ) );
+		$tags->parseSmartCode( '', 'lifetime.saving_code.BFPRO25', 'D', new FakeSubscriber( 2, 'b@example.com', 12 ) );
+
+		$this->assertCount( 2, $this->repo->discount_calls );
+		$this->assertSame( [ 7, 8 ], [ $this->repo->discount_calls[0][4]['customer_id'], $this->repo->discount_calls[1][4]['customer_id'] ] );
+	}
+
 	public function test_fractional_percent_label(): void {
 		$this->holder();
 		$this->repo->discounts['THIRD'] = [ 'type' => 'percent', 'amount' => 33.334 ];
@@ -84,7 +105,8 @@ class DiscountCodeKeysTest extends TestCase {
 
 		$this->assertSame( '&#36;2,128.86', $this->parse( 'lifetime.upgrade_cost_code.BF PRO"25<>' ) );
 		$this->assertSame( 'BFPRO25', $this->repo->discount_calls[0][0] );
-		$this->assertSame( [ 843058, 2, 2838.48 ], array_slice( $this->repo->discount_calls[0], 1 ) );
+		$this->assertSame( [ 843058, 2, 2838.48 ], array_slice( $this->repo->discount_calls[0], 1, 3 ) );
+		$this->assertSame( [ 'customer_id' => 7, 'license_id' => 500, 'upgrade_id' => 102 ], $this->repo->discount_calls[0][4] );
 	}
 
 	public function test_code_without_a_value_is_an_unknown_key(): void {
@@ -122,7 +144,7 @@ class DiscountCodeKeysTest extends TestCase {
 	public function test_malformed_repository_result_is_treated_as_unusable(): void {
 		$this->holder();
 		$repo = new class() extends FakeLicenseRepository {
-			public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array {
+			public function discountedPrice( string $code, int $download_id, int $price_id, float $base, array $context = [] ): ?array {
 				return [ 'price' => 'abc' ];
 			}
 		};

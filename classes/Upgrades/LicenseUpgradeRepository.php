@@ -102,6 +102,7 @@ class LicenseUpgradeRepository implements LicenseRepository {
 
 			$licenses[] = [
 				'id'               => (int) $license->ID,
+				'download_id'      => (int) $license->download_id,
 				'status'           => (string) $license->status,
 				'activation_limit' => (int) $license->activation_limit,
 				'activation_count' => (int) $license->activation_count,
@@ -205,16 +206,24 @@ class LicenseUpgradeRepository implements LicenseRepository {
 	/**
 	 * The price after a discount code, using EDD's own checks and the cart's own discount amount.
 	 *
-	 * Checks run without a cart and without setting session errors. The product rules are checked
-	 * against a one-item cart of this download and price, the way EDD keys cart items.
+	 * Checks run without a cart and without setting session errors. The product and category rules
+	 * are checked against a one-item cart of this download and price, the way EDD keys cart items,
+	 * and a once-per-customer code is refused when the recipient has already redeemed it.
+	 *
+	 * Not applied: the `edd_is_discount_valid` filter. Its hooks on this store read the checkout
+	 * session, which a campaign send (often cron) does not have: EDD All Access and WP Fusion refuse
+	 * any gated code when nobody is logged in, and the intro-pricing rule passes every code on an
+	 * empty cart. Run here, they would answer for the sender, not the recipient. Gated codes are
+	 * still refused at checkout; at worst the email quotes a discount checkout then declines.
 	 *
 	 * @param string $code        Discount code.
 	 * @param int    $download_id Download.
 	 * @param int    $price_id    Price option.
 	 * @param float  $base        Price before the code.
+	 * @param array  $context     customer_id, license_id, upgrade_id.
 	 * @return array{price:float,type:string,amount:float}|null
 	 */
-	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array {
+	public function discountedPrice( string $code, int $download_id, int $price_id, float $base, array $context = [] ): ?array {
 		$has_api = function_exists( 'edd_get_discount_by_code' ) && function_exists( 'edd_get_item_discount_amount' );
 
 		if ( '' === $code || ! $has_api ) {
@@ -233,7 +242,9 @@ class LicenseUpgradeRepository implements LicenseRepository {
 		$is_usable = $discount->is_active( false, false )
 			&& ! $discount->is_expired( false )
 			&& ! $discount->is_maxed_out( false )
-			&& $discount->is_product_requirements_met( false, [ $download_id . '_' . $price_id ] );
+			&& $discount->is_product_requirements_met( false, [ $download_id . '_' . $price_id ] )
+			&& $discount->is_valid_for_categories( false, [ $download_id ] )
+			&& ! $this->isUsedByCustomer( $discount, (int) ( $context['customer_id'] ?? 0 ) );
 
 		$min_price = (float) $discount->get_min_price();
 		$meets_min = $min_price <= 0 || $base >= $min_price;
@@ -243,13 +254,30 @@ class LicenseUpgradeRepository implements LicenseRepository {
 		}
 
 		// The cart's own per-item calculation, which rounds the discount (not the total) to the cent.
-		$item   = [
+		// The item is shaped like the upgrade line Software Licensing puts in the cart. Both copies
+		// share one hash: EDD otherwise gives each a random one, treats them as two items, and
+		// splits a flat discount between them.
+		$license_id = (int) ( $context['license_id'] ?? 0 );
+		$upgrade_id = (int) ( $context['upgrade_id'] ?? 0 );
+		$item       = [
 			'id'       => $download_id,
 			'quantity' => 1,
-			'options'  => [ 'price_id' => $price_id ],
+			'hash'     => md5( 'gk_upgrade:' . $download_id . ':' . $price_id . ':' . $license_id . ':' . $upgrade_id ),
+			'options'  => [
+				'price_id'   => $price_id,
+				'is_upgrade' => true,
+				'upgrade_id' => $upgrade_id,
+				'license_id' => $license_id,
+				'cost'       => $base,
+			],
 		];
-		$amount = (float) edd_get_item_discount_amount( $item, [ $item ], [ $discount ], $base );
-		$price  = max( 0.0, $base - $amount );
+		$amount     = (float) edd_get_item_discount_amount( $item, [ $item ], [ $discount ], $base );
+
+		if ( $amount <= 0 ) {
+			return null;
+		}
+
+		$price = max( 0.0, $base - $amount );
 
 		// The store's cart keeps every discounted upgrade at its minimum (mu-plugin upgrade-minimum.php).
 		if ( function_exists( 'gk_upgrade_discount_leaves_minimum' ) ) {
@@ -262,10 +290,32 @@ class LicenseUpgradeRepository implements LicenseRepository {
 			$price = (float) gk_upgrade_discount_leaves_minimum( $price, [ $code ], $item, $base );
 		}
 
+		if ( $price >= $base ) {
+			return null;
+		}
+
 		return [
 			'price'  => round( $price, 2 ),
 			'type'   => 'flat' === $discount->get_type() ? 'flat' : 'percent',
 			'amount' => (float) $discount->get_amount(),
 		];
+	}
+
+	/**
+	 * Whether a once-per-customer code was already redeemed by this customer. EDD's own check.
+	 *
+	 * @param \EDD_Discount $discount    Discount.
+	 * @param int           $customer_id EDD customer ID; 0 when unknown.
+	 * @return bool
+	 */
+	private function isUsedByCustomer( $discount, int $customer_id ): bool {
+		if ( $customer_id <= 0 || ! function_exists( 'edd_get_customer' ) ) {
+			return false;
+		}
+
+		$customer = edd_get_customer( $customer_id );
+		$email    = $customer && ! empty( $customer->email ) ? (string) $customer->email : '';
+
+		return '' !== $email && (bool) $discount->is_used( $email, false );
 	}
 }

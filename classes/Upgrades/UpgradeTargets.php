@@ -33,6 +33,12 @@ class UpgradeTargets {
 				'exclude_price_names' => [ 'Legacy' ],
 				// Software Licensing refuses to upgrade an expired license, so expired ones get the fallback link.
 				'license_statuses'    => [ 'active', 'inactive' ],
+				// Added to the upgrade URL; FluentCRM click tracking misses per-recipient URLs.
+				'utm'                 => [
+					'utm_source'   => 'fluentcrm',
+					'utm_medium'   => 'email',
+					'utm_campaign' => 'lifetime-upgrade',
+				],
 				/* translators: Keep the %placeholders% as they are. */
 				'intro_holder'        => __( 'You have %current_product%. Upgrade it to %option_name% and you pay only the difference: %upgrade_cost% before your discount. Log in to your GravityKit account first so you can complete the upgrade.', 'fluent-crm-custom-features' ), // phpcs:ignore WordPress.WP.I18n -- %name% placeholders are filled by UpgradeCopy, not sprintf.
 				/* translators: Keep the %placeholders% as they are. %discount_label% is "25%" or a flat amount. */
@@ -64,7 +70,8 @@ class UpgradeTargets {
 		return $target + [
 			'label'               => $slug,
 			'exclude_price_names' => [],
-			'license_statuses'    => [ 'active', 'inactive', 'expired' ],
+			'license_statuses'    => [ 'active', 'inactive' ],
+			'utm'                 => [],
 			'intro_holder'        => '',
 			'intro_holder_code'   => '',
 		];

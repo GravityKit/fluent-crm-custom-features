@@ -269,8 +269,9 @@ class UpgradeSmartCodes {
 				return $saving;
 		}
 
+		// A flat code's label is what it takes off this price, so it can never differ from the saving.
 		$label = 'flat' === $discount['type']
-			? $this->repository->formatAmount( $discount['amount'] )
+			? $saving
 			: esc_html( rtrim( rtrim( number_format( $discount['amount'], 2, '.', '' ), '0' ), '.' ) . '%' );
 
 		$sentence = UpgradeCopy::introWithCode( (string) $target['intro_holder_code'], $offer, $discounted_cost, $label, $saving );
@@ -290,10 +291,15 @@ class UpgradeSmartCodes {
 			return null;
 		}
 
-		$memo_key = $offer->download_id . ':' . $offer->price_id . ':' . $offer->cost . ':' . strtoupper( $code );
+		$memo_key = $offer->customer_id . ':' . $offer->download_id . ':' . $offer->price_id . ':' . $offer->cost . ':' . strtoupper( $code );
 
 		if ( ! array_key_exists( $memo_key, $this->discount_memo ) ) {
-			$result = $this->repository->discountedPrice( $code, $offer->download_id, $offer->price_id, $offer->cost );
+			$context = [
+				'customer_id' => $offer->customer_id,
+				'license_id'  => $offer->license_id,
+				'upgrade_id'  => $offer->upgrade_id,
+			];
+			$result  = $this->repository->discountedPrice( $code, $offer->download_id, $offer->price_id, $offer->cost, $context );
 
 			$is_valid = is_array( $result ) && isset( $result['price'], $result['type'], $result['amount'] ) && is_numeric( $result['price'] );
 

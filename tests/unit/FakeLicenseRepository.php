@@ -66,6 +66,7 @@ class FakeLicenseRepository implements LicenseRepository {
 	public function addLicense( int $customer_id, int $license_id, string $status, int $limit, int $count = 0 ): void {
 		$this->licenses[ $customer_id ][] = [
 			'id'               => $license_id,
+			'download_id'      => 17,
 			'status'           => $status,
 			'activation_limit' => $limit,
 			'activation_count' => $count,
@@ -137,9 +138,9 @@ class FakeLicenseRepository implements LicenseRepository {
 	/**
 	 * Same arithmetic as EDD_Discount::get_discounted_amount(), for codes in $discounts on the Lifetime download.
 	 */
-	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array {
+	public function discountedPrice( string $code, int $download_id, int $price_id, float $base, array $context = [] ): ?array {
 		$this->track( __FUNCTION__ );
-		$this->discount_calls[] = [ $code, $download_id, $price_id, $base ];
+		$this->discount_calls[] = [ $code, $download_id, $price_id, $base, $context ];
 		$d = $this->discounts[ strtoupper( $code ) ] ?? null;
 		if ( ! $d || self::LIFETIME !== $download_id ) {
 			return null;

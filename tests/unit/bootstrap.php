@@ -32,6 +32,10 @@ function esc_html( $text ) {
 	return htmlspecialchars( (string) $text, ENT_QUOTES, 'UTF-8' );
 }
 
+function sanitize_key( $key ) {
+	return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $key ) );
+}
+
 function esc_url_raw( $url ) {
 	return (string) $url;
 }
@@ -62,9 +66,15 @@ function add_filter( $hook, $callback, $priority = 10, $args = 1 ) {
 }
 
 /**
- * Same contract as WordPress for the (key, value, url) form used here.
+ * Same contract as WordPress for the (key, value, url) and (array, url) forms used here.
  */
-function add_query_arg( $key, $value, $url ) {
+function add_query_arg( $key, $value, $url = null ) {
+	if ( is_array( $key ) ) {
+		foreach ( $key as $k => $v ) {
+			$value = add_query_arg( $k, $v, $value );
+		}
+		return $value;
+	}
 	$fragment = '';
 	$hash     = strpos( $url, '#' );
 	if ( false !== $hash ) {

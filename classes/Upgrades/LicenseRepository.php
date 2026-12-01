@@ -33,7 +33,7 @@ interface LicenseRepository {
 	 *
 	 * @param int      $customer_id EDD customer ID.
 	 * @param string[] $statuses    License statuses.
-	 * @return array<int,array{id:int,status:string,activation_limit:int,activation_count:int}>
+	 * @return array<int,array{id:int,download_id:int,status:string,activation_limit:int,activation_count:int}>
 	 */
 	public function getLicenses( int $customer_id, array $statuses ): array;
 
@@ -96,7 +96,8 @@ interface LicenseRepository {
 	 * @param int    $download_id Download in the cart.
 	 * @param int    $price_id    Its price option.
 	 * @param float  $base        Price before the code.
+	 * @param array  $context     customer_id (for once-per-customer codes), license_id, upgrade_id.
 	 * @return array{price:float,type:string,amount:float}|null type is "percent" or "flat"; amount is the code's rate or flat amount.
 	 */
-	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array;
+	public function discountedPrice( string $code, int $download_id, int $price_id, float $base, array $context = [] ): ?array;
 }

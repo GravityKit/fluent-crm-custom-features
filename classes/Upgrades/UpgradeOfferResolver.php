@@ -75,6 +75,13 @@ class UpgradeOfferResolver {
 		$candidates  = [];
 
 		foreach ( $licenses as $license ) {
+			$is_on_target = isset( $license['download_id'] ) && (int) $license['download_id'] === $download_id;
+
+			// Already on the product being offered: a different option of it is not this offer.
+			if ( $is_on_target ) {
+				continue;
+			}
+
 			$paths = self::pathsTo( $this->repository->getUpgradePaths( (int) $license['id'] ), $download_id );
 			$pick  = $selector->select( $license, $paths, $options );
 
@@ -101,6 +108,12 @@ class UpgradeOfferResolver {
 			return null;
 		}
 
+		$utm = isset( $target['utm'] ) && is_array( $target['utm'] ) ? array_filter( array_map( 'sanitize_key', $target['utm'] ) ) : [];
+
+		if ( $utm ) {
+			$url = add_query_arg( $utm, $url );
+		}
+
 		$cost         = $this->repository->getUpgradeCost( $best['license_id'], $best['upgrade_id'] );
 		$has_cost     = null !== $cost && 0 <= $cost;
 		$upgrade_cost = $has_cost ? $this->repository->formatAmount( (float) $cost ) : '';
@@ -114,7 +127,8 @@ class UpgradeOfferResolver {
 			self::cleanProductName( $this->repository->getProductName( $best['license_id'] ) ),
 			$upgrade_cost,
 			$has_cost ? (float) $cost : null,
-			$download_id
+			$download_id,
+			$customer_id
 		);
 	}
 

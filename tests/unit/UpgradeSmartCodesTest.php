@@ -53,8 +53,38 @@ class UpgradeSmartCodesTest extends TestCase {
 	public function test_url_and_option_for_a_license_holder(): void {
 		$this->customerWith( 'active', 4 );
 
-		$this->assertSame( 'https://www.gravitykit.com/checkout/?edd_action=sl_license_upgrade&license_id=500&upgrade_id=105', $this->parse( 'lifetime.url' ) );
+		$this->assertSame( 'https://www.gravitykit.com/checkout/?edd_action=sl_license_upgrade&license_id=500&upgrade_id=105&utm_source=fluentcrm&utm_medium=email&utm_campaign=lifetime-upgrade', $this->parse( 'lifetime.url' ) );
 		$this->assertSame( 'Lifetime Up to 10 Sites', $this->parse( 'lifetime.option_name' ) );
+	}
+
+	public function test_target_without_utm_leaves_the_url_alone(): void {
+		$GLOBALS['test_apply_filters']['customcrm/upgrade_targets'][] = function ( $targets ) {
+			$targets['lifetime']['utm'] = [];
+			return $targets;
+		};
+		$this->customerWith( 'active', 4 );
+
+		$this->assertSame( 'https://www.gravitykit.com/checkout/?edd_action=sl_license_upgrade&license_id=500&upgrade_id=105', $this->parse( 'lifetime.url' ) );
+	}
+
+	public function test_license_already_on_the_target_is_skipped(): void {
+		$this->customerWith( 'active', 1, 0, 500 );
+		$this->repo->licenses[7][0]['download_id'] = 843058;
+
+		$this->assertSame( 'dflt', $this->parse( 'lifetime.url', 'dflt' ) );
+
+		$this->repo->addLicense( 7, 501, 'active', 3 );
+		$tags = new UpgradeSmartCodes( $this->repo );
+		$this->assertStringContainsString( 'license_id=501', $this->parse( 'lifetime.url', 'dflt', $this->subscriber( 5 ), $tags ) );
+	}
+
+	public function test_filtered_target_defaults_to_active_and_inactive(): void {
+		$GLOBALS['test_apply_filters']['customcrm/upgrade_targets'][] = function ( $targets ) {
+			$targets['pro'] = [ 'download_id' => 794612, 'strategy' => 'cover_sites' ];
+			return $targets;
+		};
+
+		$this->assertSame( [ 'active', 'inactive' ], UpgradeTargets::get( 'pro' )['license_statuses'] );
 	}
 
 	public function test_unlimited_license_with_no_active_sites_gets_single_site(): void {
@@ -164,7 +194,7 @@ class UpgradeSmartCodesTest extends TestCase {
 		$this->customerWith( 'active', 3 );
 
 		$this->assertSame(
-			'https://www.gravitykit.com/checkout/?edd_action=sl_license_upgrade&license_id=500&upgrade_id=102&discount=BFPRO25',
+			'https://www.gravitykit.com/checkout/?edd_action=sl_license_upgrade&license_id=500&upgrade_id=102&utm_source=fluentcrm&utm_medium=email&utm_campaign=lifetime-upgrade&discount=BFPRO25',
 			$this->parse( 'lifetime.url_code.BFPRO25' )
 		);
 	}

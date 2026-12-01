@@ -76,6 +76,13 @@ class UpgradeOffer {
 	public $download_id;
 
 	/**
+	 * EDD customer the license belongs to.
+	 *
+	 * @var int
+	 */
+	public $customer_id;
+
+	/**
 	 * Sets every value.
 	 *
 	 * @param int        $license_id      License ID.
@@ -87,8 +94,9 @@ class UpgradeOffer {
 	 * @param string     $upgrade_cost    Formatted upgrade price.
 	 * @param float|null $cost            Upgrade price, unformatted.
 	 * @param int        $download_id     Target download.
+	 * @param int        $customer_id     EDD customer.
 	 */
-	public function __construct( int $license_id, int $upgrade_id, int $price_id, string $option_name, string $url, string $current_product, string $upgrade_cost, ?float $cost = null, int $download_id = 0 ) {
+	public function __construct( int $license_id, int $upgrade_id, int $price_id, string $option_name, string $url, string $current_product, string $upgrade_cost, ?float $cost = null, int $download_id = 0, int $customer_id = 0 ) {
 		$this->license_id      = $license_id;
 		$this->upgrade_id      = $upgrade_id;
 		$this->price_id        = $price_id;
@@ -98,5 +106,6 @@ class UpgradeOffer {
 		$this->upgrade_cost    = $upgrade_cost;
 		$this->cost            = $cost;
 		$this->download_id     = $download_id;
+		$this->customer_id     = $customer_id;
 	}
 }
