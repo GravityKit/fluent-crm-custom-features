@@ -201,4 +201,62 @@ class LicenseUpgradeRepository implements LicenseRepository {
 	public function formatAmount( float $amount ): string {
 		return (string) edd_currency_filter( edd_format_amount( $amount ) );
 	}
+
+	/**
+	 * The price after a discount code, using EDD's own checks and arithmetic.
+	 *
+	 * Checks run without a cart and without setting session errors. The product rules are checked
+	 * against a one-item cart of this download and price, the way EDD keys cart items.
+	 *
+	 * @param string $code        Discount code.
+	 * @param int    $download_id Download.
+	 * @param int    $price_id    Price option.
+	 * @param float  $base        Price before the code.
+	 * @return array{price:float,type:string,amount:float}|null
+	 */
+	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array {
+		if ( '' === $code || ! function_exists( 'edd_get_discount_by_code' ) ) {
+			return null;
+		}
+
+		$discount = edd_get_discount_by_code( $code );
+
+		$exists = $discount instanceof \EDD_Discount && $discount->exists();
+
+		if ( ! $exists ) {
+			return null;
+		}
+
+		// is_active() also refuses expired and not-yet-started codes; false = do not write the status.
+		$is_usable = $discount->is_active( false, false )
+			&& ! $discount->is_expired( false )
+			&& ! $discount->is_maxed_out( false )
+			&& $discount->is_product_requirements_met( false, [ $download_id . '_' . $price_id ] );
+
+		$min_price = (float) $discount->get_min_price();
+		$meets_min = $min_price <= 0 || $base >= $min_price;
+
+		if ( ! $is_usable || ! $meets_min ) {
+			return null;
+		}
+
+		$price = (float) $discount->get_discounted_amount( $base );
+
+		// The store's cart keeps every discounted upgrade at its minimum (mu-plugin upgrade-minimum.php).
+		if ( function_exists( 'gk_upgrade_discount_leaves_minimum' ) ) {
+			$item  = [
+				'options' => [
+					'is_upgrade' => true,
+					'upgrade_id' => 0,
+				],
+			];
+			$price = (float) gk_upgrade_discount_leaves_minimum( $price, [ $code ], $item, $base );
+		}
+
+		return [
+			'price'  => round( $price, 2 ),
+			'type'   => 'flat' === $discount->get_type() ? 'flat' : 'percent',
+			'amount' => (float) $discount->get_amount(),
+		];
+	}
 }

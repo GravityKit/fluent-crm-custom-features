@@ -10,7 +10,8 @@ namespace CustomCRM\Upgrades;
 /**
  * Adapter between FluentCRM's smart code parser and UpgradeOfferResolver.
  *
- * Keys per target: url, url_code.<CODE>, option_name, current_product, upgrade_cost, intro.
+ * Keys per target: url, url_code.<CODE>, option_name, current_product, upgrade_cost, intro,
+ * upgrade_cost_code.<CODE>, saving_code.<CODE>, intro_code.<CODE>.
  * Top-level key: thanks_years. Both {{…}} and ##…## forms work; FluentCRM's parser treats them alike.
  *
  * Runs inside campaign sends, so parseSmartCode() never throws and always returns a string: an
@@ -27,6 +28,9 @@ class UpgradeSmartCodes {
 
 	/** Key prefix for the URL with a discount code. */
 	const CODE_PREFIX = 'url_code.';
+
+	/** Keys that take a discount code after a dot, e.g. intro_code.BFPRO25. */
+	const DISCOUNT_KEYS = [ 'upgrade_cost_code', 'saving_code', 'intro_code' ];
 
 	/** Contact field holding "N years with us". */
 	const YEARS_FIELD = 'customer_years';
@@ -54,6 +58,13 @@ class UpgradeSmartCodes {
 	 * @var array<string,UpgradeOffer|false>
 	 */
 	private $memo = [];
+
+	/**
+	 * Discount result per "download_id:price_id:cost:code" for this request (false = code not usable).
+	 *
+	 * @var array<string,array<string,mixed>|false>
+	 */
+	private $discount_memo = [];
 
 	/**
 	 * Sets the repository and resolver.
@@ -109,6 +120,12 @@ class UpgradeSmartCodes {
 				$shortcodes[ $prefix . 'upgrade_cost}}' ] = sprintf( __( '%s: upgrade price before discount', 'fluent-crm-custom-features' ), $label );
 				/* translators: %s: upgrade target. */
 				$shortcodes[ $prefix . 'intro|Sentence for non-customers}}' ] = sprintf( __( '%s: intro for license holders', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'upgrade_cost_code.CODE}}' ] = sprintf( __( '%s: upgrade price after a discount code (replace CODE)', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'saving_code.CODE}}' ] = sprintf( __( '%s: amount a discount code saves (replace CODE)', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
+				$shortcodes[ $prefix . 'intro_code.CODE|Sentence for non-customers}}' ] = sprintf( __( '%s: intro with a discount code (replace CODE)', 'fluent-crm-custom-features' ), $label );
 			}
 
 			$shortcodes[ '{{' . self::GROUP . '.thanks_years|}}' ] = __( '"Thanks for N years with us." (empty when unknown)', 'fluent-crm-custom-features' );
@@ -178,8 +195,10 @@ class UpgradeSmartCodes {
 		$target = UpgradeTargets::get( $parts[0] );
 		$key    = $parts[1] ?? '';
 
-		$is_code_key = 0 === strpos( $key, self::CODE_PREFIX );
-		$is_known    = $is_code_key || in_array( $key, self::TARGET_KEYS, true );
+		$is_code_key     = 0 === strpos( $key, self::CODE_PREFIX );
+		$key_parts       = explode( '.', $key, 2 );
+		$is_discount_key = isset( $key_parts[1] ) && in_array( $key_parts[0], self::DISCOUNT_KEYS, true );
+		$is_known        = $is_code_key || $is_discount_key || in_array( $key, self::TARGET_KEYS, true );
 
 		if ( ! $target || ! $is_known || ! is_object( $subscriber ) ) {
 			return $fallback;
@@ -203,6 +222,10 @@ class UpgradeSmartCodes {
 			return '' === $discount ? $offer->url : add_query_arg( 'discount', $discount, $offer->url );
 		}
 
+		if ( $is_discount_key ) {
+			return $this->discountValue( $key_parts[0], self::sanitizeCode( (string) $key_parts[1] ), $offer, $target, $fallback );
+		}
+
 		switch ( $key ) {
 			case 'url':
 				return $offer->url;
@@ -217,6 +240,69 @@ class UpgradeSmartCodes {
 		}
 
 		return $fallback;
+	}
+
+	/**
+	 * Value of a *_code key. A code that cannot be used gives the plain intro, or the default.
+	 *
+	 * @param string              $key      upgrade_cost_code, saving_code or intro_code.
+	 * @param string              $code     Sanitized discount code.
+	 * @param UpgradeOffer        $offer    Chosen upgrade.
+	 * @param array<string,mixed> $target   Target.
+	 * @param string              $fallback Default value.
+	 * @return string|null
+	 */
+	private function discountValue( string $key, string $code, UpgradeOffer $offer, array $target, string $fallback ): ?string {
+		$discount = $this->discountFor( $code, $offer );
+
+		if ( ! $discount ) {
+			return 'intro_code' === $key ? UpgradeCopy::intro( (string) $target['intro_holder'], $offer ) : $fallback;
+		}
+
+		$discounted_cost = $this->repository->formatAmount( $discount['price'] );
+		$saving          = $this->repository->formatAmount( max( 0, round( (float) $offer->cost - $discount['price'], 2 ) ) );
+
+		switch ( $key ) {
+			case 'upgrade_cost_code':
+				return $discounted_cost;
+			case 'saving_code':
+				return $saving;
+		}
+
+		$label = 'flat' === $discount['type']
+			? $this->repository->formatAmount( $discount['amount'] )
+			: esc_html( rtrim( rtrim( number_format( $discount['amount'], 2, '.', '' ), '0' ), '.' ) . '%' );
+
+		$sentence = UpgradeCopy::introWithCode( (string) $target['intro_holder_code'], $offer, $discounted_cost, $label, $saving );
+
+		return null !== $sentence ? $sentence : UpgradeCopy::intro( (string) $target['intro_holder'], $offer );
+	}
+
+	/**
+	 * EDD's price after a code for this offer, memoized per request.
+	 *
+	 * @param string       $code  Sanitized discount code.
+	 * @param UpgradeOffer $offer Chosen upgrade.
+	 * @return array{price:float,type:string,amount:float}|null
+	 */
+	private function discountFor( string $code, UpgradeOffer $offer ): ?array {
+		if ( '' === $code || null === $offer->cost ) {
+			return null;
+		}
+
+		$memo_key = $offer->download_id . ':' . $offer->price_id . ':' . $offer->cost . ':' . strtoupper( $code );
+
+		if ( ! array_key_exists( $memo_key, $this->discount_memo ) ) {
+			$result = $this->repository->discountedPrice( $code, $offer->download_id, $offer->price_id, $offer->cost );
+
+			$is_valid = is_array( $result ) && isset( $result['price'], $result['type'], $result['amount'] ) && is_numeric( $result['price'] );
+
+			$this->discount_memo[ $memo_key ] = $is_valid ? $result : false;
+		}
+
+		$memoized = $this->discount_memo[ $memo_key ];
+
+		return $memoized ? $memoized : null;
 	}
 
 	/**

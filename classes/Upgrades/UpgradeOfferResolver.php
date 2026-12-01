@@ -112,7 +112,9 @@ class UpgradeOfferResolver {
 			$best['name'],
 			esc_url_raw( $url ),
 			self::cleanProductName( $this->repository->getProductName( $best['license_id'] ) ),
-			$upgrade_cost
+			$upgrade_cost,
+			$has_cost ? (float) $cost : null,
+			$download_id
 		);
 	}
 

@@ -86,4 +86,17 @@ interface LicenseRepository {
 	 * @return string
 	 */
 	public function formatAmount( float $amount ): string;
+
+	/**
+	 * The price after a discount code, worked out by EDD, or null when the code cannot be used on
+	 * this item: unknown, inactive, not started, expired, used up, below its minimum, or excluded by
+	 * its product rules.
+	 *
+	 * @param string $code        Discount code, already limited to [A-Za-z0-9_-].
+	 * @param int    $download_id Download in the cart.
+	 * @param int    $price_id    Its price option.
+	 * @param float  $base        Price before the code.
+	 * @return array{price:float,type:string,amount:float}|null type is "percent" or "flat"; amount is the code's rate or flat amount.
+	 */
+	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array;
 }

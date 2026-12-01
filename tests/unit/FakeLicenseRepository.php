@@ -24,6 +24,15 @@ class FakeLicenseRepository implements LicenseRepository {
 	public $calls              = [];
 	public $statuses_asked     = [];
 
+	/** @var array<string,array{type:string,amount:float}> Usable codes for the Lifetime download, uppercase. */
+	public $discounts = [
+		'BFPRO25' => [ 'type' => 'percent', 'amount' => 25.0 ],
+		'FLAT100' => [ 'type' => 'flat', 'amount' => 100.0 ],
+	];
+
+	/** @var array<int,array> Arguments of each discountedPrice() call. */
+	public $discount_calls = [];
+
 	public function __construct() {
 		$this->prices = [ self::LIFETIME => self::livePrices() ];
 	}
@@ -123,6 +132,20 @@ class FakeLicenseRepository implements LicenseRepository {
 	public function getUpgradeCost( int $license_id, int $upgrade_id ): ?float {
 		$this->track( __FUNCTION__ );
 		return array_key_exists( $license_id, $this->costs ) ? $this->costs[ $license_id ] : null;
+	}
+
+	/**
+	 * Same arithmetic as EDD_Discount::get_discounted_amount(), for codes in $discounts on the Lifetime download.
+	 */
+	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array {
+		$this->track( __FUNCTION__ );
+		$this->discount_calls[] = [ $code, $download_id, $price_id, $base ];
+		$d = $this->discounts[ strtoupper( $code ) ] ?? null;
+		if ( ! $d || self::LIFETIME !== $download_id ) {
+			return null;
+		}
+		$price = 'flat' === $d['type'] ? max( 0, $base - $d['amount'] ) : $base - $base * $d['amount'] / 100;
+		return [ 'price' => round( $price, 2 ), 'type' => $d['type'], 'amount' => $d['amount'] ];
 	}
 
 	public function formatAmount( float $amount ): string {

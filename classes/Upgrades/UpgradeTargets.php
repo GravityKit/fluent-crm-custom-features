@@ -19,7 +19,8 @@ class UpgradeTargets {
 	 * UpgradeOfferResolver's selectors), exclude_price_names (price options whose name contains any
 	 * of these are never offered), license_statuses (licenses that can be offered an upgrade) and
 	 * intro_holder (sentence for license holders; %current_product%, %option_name% and
-	 * %upgrade_cost% are filled in).
+	 * %upgrade_cost% are filled in) and intro_holder_code (the same with a discount code: adds
+	 * %discounted_cost%, %discount_label% and %saving%).
 	 *
 	 * @return array<string,array<string,mixed>>
 	 */
@@ -34,6 +35,8 @@ class UpgradeTargets {
 				'license_statuses'    => [ 'active', 'inactive' ],
 				/* translators: Keep the %placeholders% as they are. */
 				'intro_holder'        => __( 'You have %current_product%. Upgrade it to %option_name% and you pay only the difference: %upgrade_cost% before your discount. Log in to your GravityKit account first so you can complete the upgrade.', 'fluent-crm-custom-features' ), // phpcs:ignore WordPress.WP.I18n -- %name% placeholders are filled by UpgradeCopy, not sprintf.
+				/* translators: Keep the %placeholders% as they are. %discount_label% is "25%" or a flat amount. */
+				'intro_holder_code'   => __( 'You have %current_product%. Upgrade it to %option_name% for %discounted_cost% with your %discount_label% off (you save %saving%). Log in to your GravityKit account first so you can complete the upgrade.', 'fluent-crm-custom-features' ), // phpcs:ignore WordPress.WP.I18n -- %name% placeholders are filled by UpgradeCopy, not sprintf.
 			],
 		];
 
@@ -63,6 +66,7 @@ class UpgradeTargets {
 			'exclude_price_names' => [],
 			'license_statuses'    => [ 'active', 'inactive', 'expired' ],
 			'intro_holder'        => '',
+			'intro_holder_code'   => '',
 		];
 	}
 }
