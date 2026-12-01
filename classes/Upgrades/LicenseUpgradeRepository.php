@@ -175,14 +175,19 @@ class LicenseUpgradeRepository implements LicenseRepository {
 	}
 
 	/**
-	 * Software Licensing's upgrade cost, the amount its upgrade handler puts in the cart.
+	 * The upgrade price the cart charges before any discount code.
+	 *
+	 * Prefers the store's gk_upgrade_cost_shown() (mu-plugin upgrade-minimum.php), which applies the
+	 * same $1 minimum the cart adds on top of Software Licensing's cost.
 	 *
 	 * @param int $license_id License ID.
 	 * @param int $upgrade_id Upgrade path ID.
 	 * @return float|null
 	 */
 	public function getUpgradeCost( int $license_id, int $upgrade_id ): ?float {
-		$cost = edd_sl_get_license_upgrade_cost( $license_id, $upgrade_id );
+		$cost = function_exists( 'gk_upgrade_cost_shown' )
+			? gk_upgrade_cost_shown( $license_id, $upgrade_id )
+			: edd_sl_get_license_upgrade_cost( $license_id, $upgrade_id );
 
 		return is_numeric( $cost ) ? (float) $cost : null;
 	}
