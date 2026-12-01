@@ -111,6 +111,10 @@ add_action(
 		// Track EDD license activations as FluentCRM events.
 		( new \CustomCRM\EddLicenseActivationTracker() )->register();
 
+		// {{gk_upgrade.<target>.*}}: each contact's license upgrade link, price and intro.
+		( new \CustomCRM\Upgrades\UpgradeSmartCodes() )->register();
+		( new \CustomCRM\Upgrades\UpgradeLinkRouter() )->register();
+
 		// Extends a Pro class, so it cannot even be loaded without Pro. Leaving Pro's own handler
 		// in place is the right fallback: the redirect still works, it just loses the query
 		// parameters this override exists to preserve.

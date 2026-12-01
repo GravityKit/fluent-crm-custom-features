@@ -77,6 +77,16 @@ Records when an upgrade or manual renewal starts and completes, apart from the c
 - Left out: FluentCRM's disabled roles, anyone switched to a customer with User Switching, and internal email domains (`gk/fluentcrm/internal_email_domains`), through the `gk/store/is-staff-session` filter. So a test order with a team address records nothing here or in the four PostHog events; test with another address.
 - Checks: `tests/gkclone/cart-journey-checks.php`.
 
+## License upgrade merge tags (`{{gk_upgrade.*}}`)
+
+- **In campaigns, link buttons with `{{gk_upgrade.<target>.link_code.<CODE>|fallback}}`.** It is one URL for every recipient (`/checkout/?gk_upgrade=…&gk_code=…`), so FluentCRM tracks the click; `UpgradeLinkRouter` then sends the contact to their own upgrade (only with the email's click token, or the logged-in user, or FluentCRM's `fc_hash_secure` cookie), else to the target's `fallback_url`. The `|fallback` after the tag is not where unknown visitors go: it replaces the link itself only when the kill switch is on or the target is unknown. The router acts only on `/checkout/` URLs on this site; a logged-in user is matched only by their own user or email, never by the cookie. A per-recipient `url_code` link goes out untracked: FluentCRM maps a campaign's links from the first recipient.
+- `{{gk_upgrade.<target>.<key>|default}}`, keys `url`, `url_code.<CODE>`, `option_name`, `current_product`, `upgrade_cost`, `intro`, `upgrade_cost_code.<CODE>`, `saving_code.<CODE>`, `intro_code.<CODE>`; plus `{{gk_upgrade.thanks_years|}}` from the `customer_years` contact field. `##…##` works the same, for hrefs.
+- Targets live in `classes/Upgrades/UpgradeTargets.php` (filter `customcrm/upgrade_targets`). Today only `lifetime` (download 843058, smallest non-Legacy option that covers the license's sites).
+- Every tag returns its default on any error, an unknown target or key, or when option `customcrm_upgrade_tags_disabled` is truthy (the kill switch).
+- `upgrade_cost` uses the store's `gk_upgrade_cost_shown()` (the cart's $1 minimum on top of Software Licensing's cost). It drops a cent or so a day.
+- Software Licensing refuses to upgrade an **expired** license ("must be renewed before it can be upgraded"), and only the license's owner, logged in, can buy an upgrade.
+- Unit tests: `composer install && vendor/bin/phpunit`. Store checks: `tests/gkclone/upgrade-merge-tag-checks.php` (read-only).
+
 ## Upgrade email wording
 
 - `{{ab_cart_edd_upgrade.new_plan_name}}` names the new plan mid-sentence. Another product: its name ("All Access Pass"). Same product: what the upgrade adds, worked out from Software Licensing's site limits (0 = unlimited) and lifetime flags: "a GravityImport plan with more sites", "a lifetime GravityImport plan", "a lifetime GravityImport plan with more sites", else "a different GravityImport plan". Never "the bigger {product} plan": it doesn't say what is bigger, and is wrong for a same-size lifetime upgrade.
