@@ -10,7 +10,7 @@ namespace CustomCRM\Upgrades;
 /**
  * Adapter between FluentCRM's smart code parser and UpgradeOfferResolver.
  *
- * Keys per target: url, url_code.<CODE>, option_name, current_product, upgrade_cost, intro,
+ * Keys per target: link, link_code.<CODE> (one tracked URL for everyone; use in campaigns), url, url_code.<CODE>, option_name, current_product, upgrade_cost, intro,
  * upgrade_cost_code.<CODE>, saving_code.<CODE>, intro_code.<CODE>.
  * Top-level key: thanks_years. Both {{…}} and ##…## forms work; FluentCRM's parser treats them alike.
  *
@@ -109,6 +109,8 @@ class UpgradeSmartCodes {
 				$label  = is_array( $target ) && isset( $target['label'] ) ? (string) $target['label'] : (string) $slug;
 
 				/* translators: %s: upgrade target, e.g. "Lifetime All Access". */
+				$shortcodes[ '##' . self::GROUP . '.' . $slug . '.link_code.CODE##' ] = sprintf( __( '%s: tracked upgrade link with a discount code (use this in campaigns)', 'fluent-crm-custom-features' ), $label );
+				/* translators: %s: upgrade target. */
 				$shortcodes[ '##' . self::GROUP . '.' . $slug . '.url##' ] = sprintf( __( '%s: upgrade URL', 'fluent-crm-custom-features' ), $label );
 				/* translators: %s: upgrade target. */
 				$shortcodes[ '##' . self::GROUP . '.' . $slug . '.url_code.CODE##' ] = sprintf( __( '%s: upgrade URL with a discount code (replace CODE)', 'fluent-crm-custom-features' ), $label );
@@ -198,9 +200,21 @@ class UpgradeSmartCodes {
 		$is_code_key     = 0 === strpos( $key, self::CODE_PREFIX );
 		$key_parts       = explode( '.', $key, 2 );
 		$is_discount_key = isset( $key_parts[1] ) && in_array( $key_parts[0], self::DISCOUNT_KEYS, true );
-		$is_known        = $is_code_key || $is_discount_key || in_array( $key, self::TARGET_KEYS, true );
+		$is_link_key     = 'link' === $key || 0 === strpos( $key, 'link_code.' );
+		$is_known        = $is_code_key || $is_discount_key || $is_link_key || in_array( $key, self::TARGET_KEYS, true );
 
-		if ( ! $target || ! $is_known || ! is_object( $subscriber ) ) {
+		if ( ! $target || ! $is_known ) {
+			return $fallback;
+		}
+
+		// The same URL for everyone, so FluentCRM tracks it; UpgradeLinkRouter routes each click.
+		if ( $is_link_key ) {
+			$link_code = 'link' === $key ? '' : self::sanitizeCode( substr( $key, strlen( 'link_code.' ) ) );
+
+			return UpgradeLinkRouter::linkUrl( $parts[0], $link_code );
+		}
+
+		if ( ! is_object( $subscriber ) ) {
 			return $fallback;
 		}
 

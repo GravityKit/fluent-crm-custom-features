@@ -33,6 +33,8 @@ class UpgradeTargets {
 				'exclude_price_names' => [ 'Legacy' ],
 				// Software Licensing refuses to upgrade an expired license, so expired ones get the fallback link.
 				'license_statuses'    => [ 'active', 'inactive' ],
+				// Where link_code sends anyone without an offer.
+				'fallback_url'        => home_url( '/black-friday/#lifetime' ),
 				// Added to the upgrade URL; FluentCRM click tracking misses per-recipient URLs.
 				'utm'                 => [
 					'utm_source'   => 'fluentcrm',
@@ -72,6 +74,7 @@ class UpgradeTargets {
 			'exclude_price_names' => [],
 			'license_statuses'    => [ 'active', 'inactive' ],
 			'utm'                 => [],
+			'fallback_url'        => home_url( '/' ),
 			'intro_holder'        => '',
 			'intro_holder_code'   => '',
 		];
