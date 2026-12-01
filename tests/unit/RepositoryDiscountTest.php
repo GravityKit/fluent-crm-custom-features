@@ -41,6 +41,11 @@ class RepositoryDiscountTest extends TestCase {
 				}
 			}
 			function absint( $v ) { return abs( (int) $v ); }
+			function edd_get_item_discount_amount( $item, $items, $discounts, $price ) {
+				$d = $discounts[0];
+				$GLOBALS["stub_item_calls"][] = [ $item, $price ];
+				return "flat" === $d->get_type() ? min( (float) $price, (float) $d->get_amount() ) : round( (float) $price * $d->get_amount() / 100, 2 );
+			}
 			function edd_get_discount_by_code( $code ) { $d = $GLOBALS["stub_discounts"][ $code ] ?? null; return $d ? new EDD_Discount( $d ) : false; }
 			' );
 		}
@@ -57,6 +62,14 @@ class RepositoryDiscountTest extends TestCase {
 		$this->stub( [ 'BFPRO25' => [ 'type' => 'percent', 'amount' => 25, 'reqs' => [ 808301, 794612, 843058, 794599 ] ] ] );
 
 		$this->assertSame( [ 'price' => 2128.86, 'type' => 'percent', 'amount' => 25.0 ], $this->price( 'BFPRO25' ) );
+	}
+
+	public function test_percent_rounds_the_discount_like_the_cart(): void {
+		$this->stub( [ 'BFPRO25' => [ 'type' => 'percent', 'amount' => 25 ] ] );
+
+		// Staging cart: 4,944.54 with BFPRO25 -> discount 1,236.14, total 3,708.40.
+		$this->assertSame( 3708.40, $this->price( 'BFPRO25', 4944.54 )['price'] );
+		$this->assertSame( [ [ 'id' => 843058, 'quantity' => 1, 'options' => [ 'price_id' => 2 ] ], 4944.54 ], $GLOBALS['stub_item_calls'][0] );
 	}
 
 	public function test_flat_code(): void {

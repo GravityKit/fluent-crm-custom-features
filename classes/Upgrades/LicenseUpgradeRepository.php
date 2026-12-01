@@ -203,7 +203,7 @@ class LicenseUpgradeRepository implements LicenseRepository {
 	}
 
 	/**
-	 * The price after a discount code, using EDD's own checks and arithmetic.
+	 * The price after a discount code, using EDD's own checks and the cart's own discount amount.
 	 *
 	 * Checks run without a cart and without setting session errors. The product rules are checked
 	 * against a one-item cart of this download and price, the way EDD keys cart items.
@@ -215,7 +215,9 @@ class LicenseUpgradeRepository implements LicenseRepository {
 	 * @return array{price:float,type:string,amount:float}|null
 	 */
 	public function discountedPrice( string $code, int $download_id, int $price_id, float $base ): ?array {
-		if ( '' === $code || ! function_exists( 'edd_get_discount_by_code' ) ) {
+		$has_api = function_exists( 'edd_get_discount_by_code' ) && function_exists( 'edd_get_item_discount_amount' );
+
+		if ( '' === $code || ! $has_api ) {
 			return null;
 		}
 
@@ -240,7 +242,14 @@ class LicenseUpgradeRepository implements LicenseRepository {
 			return null;
 		}
 
-		$price = (float) $discount->get_discounted_amount( $base );
+		// The cart's own per-item calculation, which rounds the discount (not the total) to the cent.
+		$item   = [
+			'id'       => $download_id,
+			'quantity' => 1,
+			'options'  => [ 'price_id' => $price_id ],
+		];
+		$amount = (float) edd_get_item_discount_amount( $item, [ $item ], [ $discount ], $base );
+		$price  = max( 0.0, $base - $amount );
 
 		// The store's cart keeps every discounted upgrade at its minimum (mu-plugin upgrade-minimum.php).
 		if ( function_exists( 'gk_upgrade_discount_leaves_minimum' ) ) {

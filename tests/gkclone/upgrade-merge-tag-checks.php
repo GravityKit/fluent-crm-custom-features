@@ -71,6 +71,8 @@ $gku_tpl = implode(
 		'{{gk_upgrade.lifetime.current_product|NO_PRODUCT}}',
 		'{{gk_upgrade.lifetime.upgrade_cost|NO_COST}}',
 		'{{gk_upgrade.lifetime.intro|NON_CUSTOMER}}',
+		'<{{gk_upgrade.lifetime.intro_code.BFPRO25|NON_CUSTOMER_CODE}}>',
+		'<{{gk_upgrade.lifetime.upgrade_cost_code.NOSUCHCODE717|NO_CODE_COST}}>',
 		'[{{gk_upgrade.thanks_years|}}]',
 		'{{gk_upgrade.nope.url|UNKNOWN_TARGET}}',
 		'{{gk_upgrade.lifetime.nope|UNKNOWN_KEY}}',
@@ -91,6 +93,11 @@ if ( $gku_holder ) {
 	$gku_check( 'holder: option, product, cost, intro filled', false === strpos( $gku_out, 'NO_OPTION' ) && false === strpos( $gku_out, 'NO_PRODUCT' ) && false === strpos( $gku_out, 'NO_COST' ) && false === strpos( $gku_out, 'NON_CUSTOMER' ) );
 	$gku_check( 'holder: intro names the option', false !== strpos( $gku_out, 'Upgrade it to ' . esc_html( $gku_offer->option_name ) ) );
 	$gku_check( 'holder: unknown target and key give their defaults', false !== strpos( $gku_out, 'UNKNOWN_TARGET' ) && false !== strpos( $gku_out, 'UNKNOWN_KEY' ) );
+	$gku_has_code = edd_get_discount_by_code( 'BFPRO25' );
+	if ( $gku_has_code ) {
+		$gku_check( 'holder: intro_code states the BFPRO25 price and saving', 1 === preg_match( '/<You have .+ for .+ with your .+ off \(you save .+\)\. Log in/', $gku_out ) );
+	}
+	$gku_check( 'holder: an unknown code gives the default price', false !== strpos( $gku_out, '<NO_CODE_COST>' ) );
 	$gku_check( 'holder: no (Legacy) in current_product', false === stripos( $gku_offer->current_product, 'legacy' ) );
 
 	add_filter( 'pre_option_' . UpgradeSmartCodes::KILL_SWITCH_OPTION, '__return_true' );
