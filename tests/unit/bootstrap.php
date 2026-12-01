@@ -1,0 +1,76 @@
+<?php
+/**
+ * Unit test bootstrap: the plugin's autoloader plus the few WordPress and EDD functions the
+ * tested classes call. No WordPress is loaded.
+ */
+
+require dirname( __DIR__, 2 ) . '/vendor/autoload.php';
+
+spl_autoload_register(
+	function ( $class ) {
+		$prefix = 'CustomCRM\\';
+		if ( 0 !== strncmp( $prefix, $class, strlen( $prefix ) ) ) {
+			return;
+		}
+		$file = dirname( __DIR__, 2 ) . '/classes/' . str_replace( '\\', '/', substr( $class, strlen( $prefix ) ) ) . '.php';
+		if ( file_exists( $file ) ) {
+			require $file;
+		}
+	}
+);
+
+$GLOBALS['test_filters']        = [];
+$GLOBALS['test_edd_customers']  = [ 'user_id' => [], 'email' => [] ];
+$GLOBALS['test_edd_lookups']    = [];
+$GLOBALS['test_error_log']      = [];
+
+function __( $text, $domain = 'default' ) {
+	return $text;
+}
+
+function esc_html( $text ) {
+	return htmlspecialchars( (string) $text, ENT_QUOTES, 'UTF-8' );
+}
+
+function esc_url_raw( $url ) {
+	return (string) $url;
+}
+
+function add_filter( $hook, $callback, $priority = 10, $args = 1 ) {
+	$GLOBALS['test_filters'][ $hook ][] = [ $callback, $priority, $args ];
+	return true;
+}
+
+/**
+ * Same contract as WordPress for the (key, value, url) form used here.
+ */
+function add_query_arg( $key, $value, $url ) {
+	$fragment = '';
+	$hash     = strpos( $url, '#' );
+	if ( false !== $hash ) {
+		$fragment = substr( $url, $hash );
+		$url      = substr( $url, 0, $hash );
+	}
+	$parts = explode( '?', $url, 2 );
+	$query = [];
+	if ( isset( $parts[1] ) ) {
+		parse_str( $parts[1], $query );
+	}
+	$query[ $key ] = $value;
+	return $parts[0] . '?' . http_build_query( $query ) . $fragment;
+}
+
+/**
+ * EDD's customer lookup, answered from $GLOBALS['test_edd_customers'][ $field ][ $value ].
+ */
+function edd_get_customer_by( $field, $value ) {
+	$GLOBALS['test_edd_lookups'][] = [ $field, $value ];
+	$id = $GLOBALS['test_edd_customers'][ $field ][ $value ] ?? 0;
+	return $id ? (object) [ 'id' => $id ] : false;
+}
+
+// The merge tag logs errors it swallows; keep them out of the test output.
+ini_set( 'error_log', sys_get_temp_dir() . '/fccf-unit-error.log' );
+
+require __DIR__ . '/FakeLicenseSource.php';
+require __DIR__ . '/FakeSubscriber.php';
