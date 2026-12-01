@@ -77,7 +77,7 @@ class UpgradeSmartCodesTest extends TestCase {
 		$this->customerWith( 'active', 1 );
 		$this->parse( 'lifetime.url' );
 
-		$this->assertSame( [ 'active', 'inactive', 'expired' ], $this->repo->statuses_asked );
+		$this->assertSame( [ 'active', 'inactive' ], $this->repo->statuses_asked );
 	}
 
 	public function test_disabled_and_revoked_licenses_are_skipped(): void {
@@ -87,12 +87,19 @@ class UpgradeSmartCodesTest extends TestCase {
 		$this->assertSame( self::FALLBACK, $this->parse( 'lifetime.url' ) );
 	}
 
-	public function test_active_license_beats_larger_expired_license(): void {
+	public function test_larger_expired_license_is_skipped(): void {
 		$this->customerWith( 'expired', 25, 0, 500 );
 		$this->repo->addLicense( 7, 501, 'active', 1 );
 
 		$this->assertStringContainsString( 'license_id=501', $this->parse( 'lifetime.url' ) );
 		$this->assertSame( 'Lifetime Single Site', $this->parse( 'lifetime.option_name' ) );
+	}
+
+	public function test_customer_with_only_expired_licenses_gets_fallback(): void {
+		$this->customerWith( 'expired', 3 );
+
+		$this->assertSame( self::FALLBACK, $this->parse( 'lifetime.url' ) );
+		$this->assertSame( 'dflt', $this->parse( 'lifetime.intro', 'dflt' ) );
 	}
 
 	public function test_among_active_licenses_the_largest_option_wins(): void {
@@ -105,7 +112,7 @@ class UpgradeSmartCodesTest extends TestCase {
 
 	public function test_license_with_no_fit_does_not_hide_one_that_fits(): void {
 		$this->customerWith( 'active', 500, 0, 500 );
-		$this->repo->addLicense( 7, 501, 'expired', 3 );
+		$this->repo->addLicense( 7, 501, 'inactive', 3 );
 
 		$this->assertStringContainsString( 'license_id=501', $this->parse( 'lifetime.url' ) );
 	}
@@ -485,7 +492,7 @@ class UpgradeSmartCodesTest extends TestCase {
 		$this->customerWith( 'active', 3 );
 
 		$this->assertSame(
-			'You have All Access Pass (Up to 3 Sites). Upgrade it to Lifetime Up to 3 Sites and you pay only the difference: &#36;450.50 before your discount. Log in to your GravityKit account first so checkout shows this price.',
+			'You have All Access Pass (Up to 3 Sites). Upgrade it to Lifetime Up to 3 Sites and you pay only the difference: &#36;450.50 before your discount. Log in to your GravityKit account first so you can complete the upgrade.',
 			$this->parse( 'lifetime.intro', 'Non-customer sentence.' )
 		);
 	}

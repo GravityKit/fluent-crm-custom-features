@@ -30,9 +30,10 @@ class UpgradeTargets {
 				'download_id'         => 843058,
 				'strategy'            => 'cover_sites',
 				'exclude_price_names' => [ 'Legacy' ],
-				'license_statuses'    => [ 'active', 'inactive', 'expired' ],
+				// Software Licensing refuses to upgrade an expired license, so expired ones get the fallback link.
+				'license_statuses'    => [ 'active', 'inactive' ],
 				/* translators: Keep the %placeholders% as they are. */
-				'intro_holder'        => __( 'You have %current_product%. Upgrade it to %option_name% and you pay only the difference: %upgrade_cost% before your discount. Log in to your GravityKit account first so checkout shows this price.', 'fluent-crm-custom-features' ), // phpcs:ignore WordPress.WP.I18n -- %name% placeholders are filled by UpgradeCopy, not sprintf.
+				'intro_holder'        => __( 'You have %current_product%. Upgrade it to %option_name% and you pay only the difference: %upgrade_cost% before your discount. Log in to your GravityKit account first so you can complete the upgrade.', 'fluent-crm-custom-features' ), // phpcs:ignore WordPress.WP.I18n -- %name% placeholders are filled by UpgradeCopy, not sprintf.
 			],
 		];
 
