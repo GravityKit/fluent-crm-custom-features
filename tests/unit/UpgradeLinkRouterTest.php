@@ -18,6 +18,11 @@ class UpgradeLinkRouterTest extends TestCase {
 
 	protected function setUp(): void {
 		$this->repo = new FakeLicenseRepository();
+		$GLOBALS['test_logged_in']       = false;
+		$GLOBALS['test_user_contact']    = null;
+		$GLOBALS['test_cookie_contacts'] = [];
+		$_COOKIE = [];
+		$_GET    = [];
 		$GLOBALS['test_apply_filters'] = [];
 		$GLOBALS['test_options']       = [];
 		$GLOBALS['test_options_throw'] = false;
@@ -110,6 +115,122 @@ class UpgradeLinkRouterTest extends TestCase {
 
 	public function test_tracked_click_without_a_verified_contact_gets_the_fallback(): void {
 		// No FluentCRM models in unit tests, so no contact can be verified: never a personal URL.
-		$this->assertSame( 'https://www.gravitykit.com/black-friday/#lifetime', $this->router()->trackedDestination( self::LINK . '&utm_source=fluentcrm', 5, (object) [ 'url_token' => 'abc' ] ) );
+		$this->assertSame( 'https://www.gravitykit.com/black-friday/?utm_source=fluentcrm#lifetime', $this->router()->trackedDestination( self::LINK . '&utm_source=fluentcrm', 5, (object) [ 'url_token' => 'abc' ] ) );
+	}
+
+	// Second review.
+
+	private function capturing(): UpgradeLinkRouter {
+		return new class( new UpgradeSmartCodes( $this->repo ) ) extends UpgradeLinkRouter {
+			public $sent_to = null;
+			protected function redirect( string $url ): void {
+				$this->sent_to = $url;
+			}
+		};
+	}
+
+	public function ownershipProvider(): array {
+		return [
+			'other host'        => [ 'https://example.org/checkout/?gk_upgrade=lifetime&gk_code=BFPRO25' ],
+			'home page'         => [ 'https://www.gravitykit.com/?gk_upgrade=lifetime&gk_code=BFPRO25' ],
+			'other path'        => [ 'https://www.gravitykit.com/pricing/?gk_upgrade=lifetime' ],
+			'lookalike host'    => [ 'https://www.gravitykit.com.example.org/checkout/?gk_upgrade=lifetime' ],
+			'deeper path'       => [ 'https://www.gravitykit.com/checkout/extra/?gk_upgrade=lifetime' ],
+		];
+	}
+
+	/**
+	 * @dataProvider ownershipProvider
+	 */
+	public function test_tracked_click_on_a_foreign_url_with_our_query_is_left_alone( string $url ): void {
+		$this->holder();
+
+		$this->assertNull( $this->router()->trackedDestination( $url, 5, (object) [ 'url_token' => 'abc' ] ) );
+		$this->assertFalse( UpgradeLinkRouter::isOwnLink( $url ) );
+	}
+
+	public function test_own_link_with_or_without_trailing_slash(): void {
+		$this->assertTrue( UpgradeLinkRouter::isOwnLink( self::LINK ) );
+		$this->assertTrue( UpgradeLinkRouter::isOwnLink( 'https://WWW.gravitykit.com/checkout?gk_upgrade=lifetime' ) );
+	}
+
+	public function test_direct_visit_only_on_the_checkout_path(): void {
+		$router = $this->capturing();
+		$_GET   = [ 'gk_upgrade' => 'lifetime', 'gk_code' => 'BFPRO25' ];
+
+		$_SERVER['REQUEST_URI'] = '/?gk_upgrade=lifetime&gk_code=BFPRO25';
+		$router->onDirectVisit();
+		$this->assertNull( $router->sent_to, 'home page is not ours' );
+
+		$_SERVER['REQUEST_URI'] = '/checkout/?gk_upgrade=lifetime&gk_code=BFPRO25';
+		$router->onDirectVisit();
+		$this->assertSame( 'https://www.gravitykit.com/black-friday/#lifetime', $router->sent_to );
+	}
+
+	public function test_logged_in_user_without_a_contact_never_uses_the_cookie(): void {
+		$someone = $this->holder( 1, 11, 7, 500 );
+		$GLOBALS['test_cookie_contacts']['h1'] = $someone;
+		$_COOKIE['fc_hash_secure']             = 'h1';
+		$GLOBALS['test_logged_in']             = true;
+		$GLOBALS['test_user_contact']          = null;
+
+		$router = $this->capturing();
+		$_GET   = [ 'gk_upgrade' => 'lifetime', 'gk_code' => 'BFPRO25' ];
+		$_SERVER['REQUEST_URI'] = '/checkout/?gk_upgrade=lifetime&gk_code=BFPRO25';
+		$router->onDirectVisit();
+
+		$this->assertStringNotContainsString( 'license_id', (string) $router->sent_to );
+		$this->assertSame( 'https://www.gravitykit.com/black-friday/#lifetime', $router->sent_to );
+	}
+
+	public function test_logged_in_user_with_a_contact_gets_their_own_upgrade(): void {
+		$mine = $this->holder( 2, 12, 8, 600 );
+		$GLOBALS['test_cookie_contacts']['h1'] = $this->holder( 1, 11, 7, 500 );
+		$_COOKIE['fc_hash_secure']             = 'h1';
+		$GLOBALS['test_logged_in']             = true;
+		$GLOBALS['test_user_contact']          = $mine;
+
+		$router = $this->capturing();
+		$_GET   = [ 'gk_upgrade' => 'lifetime', 'gk_code' => 'BFPRO25' ];
+		$_SERVER['REQUEST_URI'] = '/checkout/?gk_upgrade=lifetime&gk_code=BFPRO25';
+		$router->onDirectVisit();
+
+		$this->assertStringContainsString( 'license_id=600', (string) $router->sent_to );
+	}
+
+	public function test_logged_out_visitor_uses_the_cookie(): void {
+		$GLOBALS['test_cookie_contacts']['h1'] = $this->holder( 1, 11, 7, 500 );
+		$_COOKIE['fc_hash_secure']             = 'h1';
+
+		$router = $this->capturing();
+		$_GET   = [ 'gk_upgrade' => 'lifetime', 'gk_code' => 'BFPRO25' ];
+		$_SERVER['REQUEST_URI'] = '/checkout/?gk_upgrade=lifetime&gk_code=BFPRO25';
+		$router->onDirectVisit();
+
+		$this->assertStringContainsString( 'license_id=500', (string) $router->sent_to );
+	}
+
+	public function test_unverified_click_falls_through_to_the_cookie(): void {
+		$GLOBALS['test_cookie_contacts']['h1'] = $this->holder( 1, 11, 7, 500 );
+		$_COOKIE['fc_hash_secure']             = 'h1';
+
+		$this->assertStringContainsString( 'license_id=500', (string) $this->router()->trackedDestination( self::LINK, 5, (object) [ 'url_token' => 'wrong' ] ) );
+	}
+
+	public function test_direct_visit_keeps_incoming_utm_values(): void {
+		$router = $this->capturing();
+		$_GET   = [ 'gk_upgrade' => 'lifetime', 'gk_code' => 'BFPRO25', 'utm_campaign' => 'holiday' ];
+		$_SERVER['REQUEST_URI'] = '/checkout/?gk_upgrade=lifetime&gk_code=BFPRO25&utm_campaign=holiday';
+		$router->onDirectVisit();
+
+		$this->assertSame( 'https://www.gravitykit.com/black-friday/?utm_campaign=holiday#lifetime', $router->sent_to );
+	}
+
+	public function test_incoming_utm_values_override_and_are_encoded_once(): void {
+		$to = $this->router()->destination( 'lifetime', 'BFPRO25', $this->holder(), [ 'utm_campaign' => 'black friday' ] );
+
+		$this->assertStringContainsString( 'utm_campaign=black%20friday', $to );
+		$this->assertStringNotContainsString( 'utm_campaign=lifetime-upgrade', $to );
+		$this->assertStringContainsString( 'utm_source=fluentcrm', $to, 'target values not overridden stay' );
 	}
 }

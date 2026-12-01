@@ -82,7 +82,8 @@ function add_filter( $hook, $callback, $priority = 10, $args = 1 ) {
 }
 
 /**
- * Same contract as WordPress for the (key, value, url) and (array, url) forms used here.
+ * Same contract as WordPress for the (key, value, url) and (array, url) forms used here. Like
+ * WordPress, values are NOT encoded, so a test sees exactly what the code passes in.
  */
 function add_query_arg( $key, $value, $url = null ) {
 	if ( is_array( $key ) ) {
@@ -98,12 +99,46 @@ function add_query_arg( $key, $value, $url = null ) {
 		$url      = substr( $url, 0, $hash );
 	}
 	$parts = explode( '?', $url, 2 );
-	$query = [];
-	if ( isset( $parts[1] ) ) {
-		parse_str( $parts[1], $query );
+	$pairs = [];
+	if ( isset( $parts[1] ) && '' !== $parts[1] ) {
+		foreach ( explode( '&', $parts[1] ) as $pair ) {
+			$kv              = explode( '=', $pair, 2 );
+			$pairs[ $kv[0] ] = $kv[1] ?? '';
+		}
 	}
-	$query[ $key ] = $value;
-	return $parts[0] . '?' . http_build_query( $query ) . $fragment;
+	$pairs[ $key ] = $value;
+	$query         = [];
+	foreach ( $pairs as $k => $v ) {
+		$query[] = $k . '=' . $v;
+	}
+	return $parts[0] . '?' . implode( '&', $query ) . $fragment;
+}
+
+$GLOBALS['test_logged_in']     = false;
+$GLOBALS['test_user_contact']  = null;
+$GLOBALS['test_cookie_contacts'] = [];
+
+function is_user_logged_in() {
+	return (bool) $GLOBALS['test_logged_in'];
+}
+
+/**
+ * FluentCRM's contacts API: getCurrentContact() falls back to the fc_hash_secure cookie when asked to,
+ * the behavior the router must not rely on for logged-in users.
+ */
+function FluentCrmApi( $key ) {
+	return new class() {
+		public function getCurrentContact( $cached = true, $use_cookie = false ) {
+			$contact = $GLOBALS['test_logged_in'] ? $GLOBALS['test_user_contact'] : null;
+			if ( ! $contact && $use_cookie ) {
+				$contact = $this->getContactBySecureHash( $_COOKIE['fc_hash_secure'] ?? '' );
+			}
+			return $contact;
+		}
+		public function getContactBySecureHash( $hash ) {
+			return $GLOBALS['test_cookie_contacts'][ $hash ] ?? null;
+		}
+	};
 }
 
 /**

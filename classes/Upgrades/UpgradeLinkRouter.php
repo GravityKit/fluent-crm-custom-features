@@ -62,9 +62,34 @@ class UpgradeLinkRouter {
 			$args[ self::CODE_PARAM ] = $code;
 		}
 
-		$base = function_exists( 'edd_get_checkout_uri' ) ? edd_get_checkout_uri() : home_url( '/checkout/' );
+		return add_query_arg( $args, self::baseUrl() );
+	}
 
-		return add_query_arg( $args, $base );
+	/**
+	 * The checkout URL the links are built on.
+	 *
+	 * @return string
+	 */
+	private static function baseUrl(): string {
+		$checkout = function_exists( 'edd_get_checkout_uri' ) ? (string) edd_get_checkout_uri() : '';
+
+		return '' !== $checkout ? $checkout : home_url( '/checkout/' );
+	}
+
+	/**
+	 * Whether a URL is on this site's checkout page, the only place our links point.
+	 *
+	 * @param string $url URL to check.
+	 * @return bool
+	 */
+	public static function isOwnLink( string $url ): bool {
+		$base      = self::baseUrl();
+		$base_host = strtolower( (string) wp_parse_url( $base, PHP_URL_HOST ) );
+		$host      = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		$base_path = rtrim( (string) wp_parse_url( $base, PHP_URL_PATH ), '/' );
+		$path      = rtrim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
+
+		return '' !== $host && $host === $base_host && $path === $base_path;
 	}
 
 	/**
@@ -121,6 +146,10 @@ class UpgradeLinkRouter {
 	 * @return string|null
 	 */
 	public function trackedDestination( string $redirect_url, int $mail_id, $url_data ): ?string {
+		if ( ! self::isOwnLink( $redirect_url ) ) {
+			return null;
+		}
+
 		$query_string = (string) wp_parse_url( $redirect_url, PHP_URL_QUERY );
 		parse_str( $query_string, $query );
 		$parsed = self::parseQuery( $query );
@@ -130,6 +159,10 @@ class UpgradeLinkRouter {
 		}
 
 		$subscriber = $this->verifiedSubscriber( $mail_id, $url_data );
+
+		if ( ! $subscriber ) {
+			$subscriber = $this->currentSubscriber();
+		}
 
 		return $this->destination( $parsed[0], $parsed[1], $subscriber, $query );
 	}
@@ -142,14 +175,22 @@ class UpgradeLinkRouter {
 	 */
 	public function onDirectVisit(): void {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a link from an email; it only redirects.
-		$parsed = self::parseQuery( wp_unslash( $_GET ) );
+		$query  = (array) wp_unslash( $_GET );
+		$parsed = self::parseQuery( $query );
 
 		if ( ! $parsed ) {
 			return;
 		}
 
+		$request_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
+		$is_own_link = self::isOwnLink( home_url( (string) wp_parse_url( $request_uri, PHP_URL_PATH ) ) );
+
+		if ( ! $is_own_link ) {
+			return;
+		}
+
 		try {
-			$destination = $this->destination( $parsed[0], $parsed[1], $this->currentSubscriber(), [] );
+			$destination = $this->destination( $parsed[0], $parsed[1], $this->currentSubscriber(), $query );
 		} catch ( \Throwable $e ) {
 			self::logError( 'onDirectVisit', $e );
 			$destination = home_url( '/' );
@@ -171,20 +212,16 @@ class UpgradeLinkRouter {
 		$target   = UpgradeTargets::get( $slug );
 		$fallback = $target && ! empty( $target['fallback_url'] ) ? (string) $target['fallback_url'] : home_url( '/' );
 
-		if ( ! $target || ! $subscriber ) {
-			return $fallback;
+		$url = $fallback;
+
+		if ( $target && $subscriber ) {
+			$key = '' === $code ? $slug . '.url' : $slug . '.url_code.' . $code;
+			$url = (string) $this->tags->parseSmartCode( '', $key, $fallback, $subscriber );
+			$url = '' === $url ? $fallback : $url;
 		}
 
-		$key = '' === $code ? $slug . '.url' : $slug . '.url_code.' . $code;
-		$url = (string) $this->tags->parseSmartCode( '', $key, $fallback, $subscriber );
-
-		$is_upgrade = '' !== $url && $url !== $fallback;
-
-		if ( ! $is_upgrade ) {
-			return $fallback;
-		}
-
-		// The campaign's own utm values (FluentCRM adds them to tracked links) beat the target's.
+		// The incoming utm values (FluentCRM adds the campaign's to tracked links) beat the target's.
+		// WordPress does not encode add_query_arg() values, so they are encoded here.
 		$utm = [];
 
 		foreach ( $query as $name => $value ) {
@@ -207,8 +244,9 @@ class UpgradeLinkRouter {
 	 */
 	private function verifiedSubscriber( int $mail_id, $url_data ) {
 		$has_model = class_exists( '\FluentCrm\App\Models\CampaignEmail' );
+		$token     = is_object( $url_data ) && isset( $url_data->url_token ) && is_string( $url_data->url_token ) ? $url_data->url_token : '';
 
-		if ( $mail_id <= 0 || ! $has_model || ! is_object( $url_data ) || empty( $url_data->url_token ) ) {
+		if ( $mail_id <= 0 || ! $has_model || '' === $token ) {
 			return null;
 		}
 
@@ -218,13 +256,15 @@ class UpgradeLinkRouter {
 			return null;
 		}
 
-		$token_matches = hash_equals( substr( (string) $campaign_email->email_hash, 0, 8 ), (string) $url_data->url_token );
+		$token_matches = hash_equals( substr( (string) $campaign_email->email_hash, 0, 8 ), $token );
 
 		return $token_matches ? $campaign_email->subscriber : null;
 	}
 
 	/**
-	 * The visitor's contact: the logged-in user's, then the one FluentCRM's secure cookie names.
+	 * The visitor's contact. A logged-in user resolves only by their own user and email, never by a
+	 * cookie, which can belong to whoever last clicked an email in that browser. Logged-out visitors
+	 * resolve by FluentCRM's fc_hash_secure cookie.
 	 *
 	 * @return object|null
 	 */
@@ -233,7 +273,14 @@ class UpgradeLinkRouter {
 			return null;
 		}
 
-		$contact = FluentCrmApi( 'contacts' )->getCurrentContact( true, true );
+		$contacts = FluentCrmApi( 'contacts' );
+
+		if ( is_user_logged_in() ) {
+			$contact = $contacts->getCurrentContact( false, false );
+		} else {
+			$cookie  = isset( $_COOKIE['fc_hash_secure'] ) && is_string( $_COOKIE['fc_hash_secure'] ) ? sanitize_text_field( wp_unslash( $_COOKIE['fc_hash_secure'] ) ) : '';
+			$contact = '' !== $cookie ? $contacts->getContactBySecureHash( $cookie ) : null;
+		}
 
 		return $contact ? $contact : null;
 	}

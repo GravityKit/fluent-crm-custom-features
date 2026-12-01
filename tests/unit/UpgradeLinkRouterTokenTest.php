@@ -14,7 +14,7 @@ use PHPUnit\Framework\TestCase;
  */
 class UpgradeLinkRouterTokenTest extends TestCase {
 
-	private function route( string $token ) {
+	private function route( $token ) {
 		eval( 'namespace FluentCrm\App\Models; class CampaignEmail {
 			public $email_hash = "abcd1234efgh"; public $subscriber;
 			public static function with( $r ) { return new static(); }
@@ -39,5 +39,11 @@ class UpgradeLinkRouterTokenTest extends TestCase {
 
 	public function test_click_with_no_token_gets_the_fallback(): void {
 		$this->assertSame( 'https://www.gravitykit.com/black-friday/#lifetime', $this->route( '' ) );
+	}
+
+	public function test_array_token_is_ignored_without_a_warning(): void {
+		$GLOBALS['test_logged_in'] = false;
+		$_COOKIE                   = [];
+		$this->assertSame( 'https://www.gravitykit.com/black-friday/#lifetime', $this->route( [ 'abcd1234' ] ) );
 	}
 }
