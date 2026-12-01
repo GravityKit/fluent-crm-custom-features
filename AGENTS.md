@@ -48,7 +48,7 @@ Deleting the old `fc_funnel_subscribers` run is not enough. FluentCRM skips any 
 
 ### Known issues
 
-- **Upgrade emails don't check license ownership.** Software Licensing lets any email check out an upgrade for any license key, and the upgrade driver doesn't check the cart email owns the license. An email can tell someone about "your current license" when it isn't theirs.
+- **Upgrade cart emails don't check license ownership.** The upgrade driver doesn't check that the cart's email belongs to the license's owner, so an email can tell someone about "your current license" when it isn't theirs. Buying is still blocked: see the Software Licensing rule under "License upgrade merge tags".
 - On live cart 32 (2026-09-30) the 60-minute wait before upgrade email 1 took 29 seconds. It was probably forced by a test; confirm before relying on the timing.
 
 ## Smart Links (`SmartLinkHandler`, `SmartLinkConfirm`)
@@ -84,7 +84,8 @@ Records when an upgrade or manual renewal starts and completes, apart from the c
 - Targets live in `classes/Upgrades/UpgradeTargets.php` (filter `customcrm/upgrade_targets`). Today only `lifetime` (download 843058, smallest non-Legacy option that covers the license's sites).
 - Every tag returns its default on any error, an unknown target or key, or when option `customcrm_upgrade_tags_disabled` is truthy (the kill switch).
 - `upgrade_cost` uses the store's `gk_upgrade_cost_shown()` (the cart's $1 minimum on top of Software Licensing's cost). It drops a cent or so a day.
-- Software Licensing refuses to upgrade an **expired** license ("must be renewed before it can be upgraded"), and only the license's owner, logged in, can buy an upgrade.
+- Software Licensing refuses to upgrade an **expired** license ("must be renewed before it can be upgraded").
+- **At checkout, only the license's owner, logged in, can buy its upgrade.** Anyone can put an upgrade in their cart from the link (`edd_sl_add_upgrade_to_cart()`), but `edd_sl_validate_upgrade_in_cart()` (`license-upgrades.php`, hooked on `edd_checkout_error_checks`) stops checkout with "Please log into your account to upgrade your license" unless the logged-in user is the license's `user_id`. It skips licenses with no `user_id`: anyone can buy those upgrades. On live (Software Licensing 3.9.7, 2026-12-01) that is 10 of 7,300 active or inactive licenses.
 - Unit tests: `composer install && vendor/bin/phpunit`. Store checks: `tests/gkclone/upgrade-merge-tag-checks.php` (read-only).
 
 ## Upgrade email wording
