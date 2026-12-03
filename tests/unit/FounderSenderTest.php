@@ -219,6 +219,108 @@ class FounderSenderTest extends TestCase {
 		$this->assertSame( [ 'List-Id: Existing <existing.example.com>' ], array_values( $lists ) );
 	}
 
+	private function setDefaultSender( $email ): void {
+		$GLOBALS['test_options']['fluentcrm-global-settings'] = [ 'email_settings' => [ 'from_email' => $email ] ];
+	}
+
+	public function test_register_adds_picker_filter() {
+		FounderSender::register();
+
+		$this->assertArrayHasKey( 'fluent_crm/verfied_email_senders', $GLOBALS['test_filters'] );
+		$this->assertSame( [ FounderSender::class, 'addPickerSenders' ], $GLOBALS['test_filters']['fluent_crm/verfied_email_senders'][0][0] );
+	}
+
+	public function test_register_adds_no_picker_filter_with_empty_allowlist() {
+		$GLOBALS['test_options'] = [];
+
+		FounderSender::register();
+
+		$this->assertArrayNotHasKey( 'fluent_crm/verfied_email_senders', $GLOBALS['test_filters'] );
+	}
+
+	public function test_picker_lists_default_sender_then_founder() {
+		$this->setDefaultSender( 'hello@gravitykit.com' );
+
+		$this->assertSame( [ 'hello@gravitykit.com', self::FOUNDER ], FounderSender::addPickerSenders( [] ) );
+	}
+
+	public function test_picker_keeps_existing_entries_first() {
+		$this->setDefaultSender( 'hello@gravitykit.com' );
+
+		$picker = FounderSender::addPickerSenders( [ 'smtp@example.com' ] );
+
+		$this->assertSame( [ 'smtp@example.com', 'hello@gravitykit.com', self::FOUNDER ], $picker );
+	}
+
+	public function test_picker_removes_duplicates_ignoring_case_and_spaces() {
+		$this->setDefaultSender( ' Hello@GravityKit.com ' );
+
+		$picker = FounderSender::addPickerSenders( [ 'HELLO@gravitykit.com', 'Founder@GravityKit.com' ] );
+
+		$this->assertSame( [ 'hello@gravitykit.com', self::FOUNDER ], $picker );
+	}
+
+	public function test_picker_drops_invalid_entries() {
+		$this->setDefaultSender( 'not an email' );
+
+		$picker = FounderSender::addPickerSenders( [ '', 'nope', null, 42, [ 'x' ] ] );
+
+		$this->assertSame( [ self::FOUNDER ], $picker );
+	}
+
+	public function test_picker_handles_missing_or_odd_default_settings() {
+		unset( $GLOBALS['test_options']['fluentcrm-global-settings'] );
+		$this->assertSame( [ self::FOUNDER ], FounderSender::addPickerSenders( [] ) );
+
+		$GLOBALS['test_options']['fluentcrm-global-settings'] = 'broken';
+		$this->assertSame( [ self::FOUNDER ], FounderSender::addPickerSenders( [] ) );
+
+		$GLOBALS['test_options']['fluentcrm-global-settings'] = [ 'email_settings' => [ 'from_email' => [ 'array' ] ] ];
+		$this->assertSame( [ self::FOUNDER ], FounderSender::addPickerSenders( [] ) );
+	}
+
+	public function test_picker_accepts_non_array_input() {
+		$this->setDefaultSender( 'hello@gravitykit.com' );
+
+		$this->assertSame( [ 'hello@gravitykit.com', self::FOUNDER ], FounderSender::addPickerSenders( null ) );
+		$this->assertSame( [ 'hello@gravitykit.com', self::FOUNDER ], FounderSender::addPickerSenders( 'hello@gravitykit.com' ) );
+	}
+
+	public function test_picker_omits_senders_outside_gravitykit() {
+		$this->setDefaultSender( 'hello@gravitykit.com' );
+		$GLOBALS['test_options'][ FounderSender::OPTION ]['someone@example.com'] = [ 'name' => 'X' ];
+
+		$this->assertNotContains( 'someone@example.com', FounderSender::addPickerSenders( [] ) );
+	}
+
+	public function test_picker_lists_every_allowlisted_sender() {
+		$this->setDefaultSender( 'hello@gravitykit.com' );
+		$GLOBALS['test_options'][ FounderSender::OPTION ]['second@gravitykit.com'] = [ 'name' => 'Sam Second' ];
+
+		$this->assertSame( [ 'hello@gravitykit.com', self::FOUNDER, 'second@gravitykit.com' ], FounderSender::addPickerSenders( [] ) );
+	}
+
+	public function test_picker_returns_existing_list_when_reading_settings_fails() {
+		$GLOBALS['test_options_throw'] = true;
+
+		try {
+			$picker = FounderSender::addPickerSenders( [ 'smtp@example.com' ] );
+		} finally {
+			$GLOBALS['test_options_throw'] = false;
+		}
+
+		$this->assertSame( [ 'smtp@example.com' ], $picker );
+	}
+
+	public function test_picker_address_is_one_founder_emails_actually_send_from() {
+		$this->setDefaultSender( 'hello@gravitykit.com' );
+		$picked = FounderSender::addPickerSenders( [] )[1];
+
+		$this->send( $this->fluentHeaders( 'Pat Founder <' . $picked . '>' ) );
+
+		$this->assertSame( $picked, FounderSender::active()['email'] );
+	}
+
 	public function test_status_update_disarms_and_other_updates_do_not() {
 		$this->send( $this->founderHeaders() );
 

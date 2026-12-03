@@ -59,6 +59,49 @@ class FounderSender {
 		// After Gravity SMTP's primary/backup (10) and conditional routing (11) handlers.
 		add_filter( 'gravitysmtp_connector_for_sending', [ self::class, 'routeConnector' ], 99, 2 );
 		add_filter( 'option_gravitysmtp_' . self::connector(), [ self::class, 'filterConnectorSettings' ], 999, 1 );
+		// FluentCRM's spelling. A non-empty list turns its From Email box into a dropdown that still accepts typing.
+		add_filter( 'fluent_crm/verfied_email_senders', [ self::class, 'addPickerSenders' ], 20, 1 );
+	}
+
+	/**
+	 * Adds FluentCRM's default sender and the allowlisted founder addresses to its From Email picker.
+	 *
+	 * @param mixed $senders Addresses FluentCRM already offers (FluentSMTP's, when installed).
+	 * @return array Lowercased and deduplicated, existing entries first.
+	 */
+	public static function addPickerSenders( $senders ) {
+		$list = is_array( $senders ) ? $senders : [];
+
+		try {
+			$list[] = self::defaultSender();
+			$list   = array_merge( $list, array_keys( self::senders() ) );
+		} catch ( \Throwable $e ) {
+			error_log( 'FounderSender::addPickerSenders: ' . $e->getMessage() );
+		}
+
+		$picker = [];
+		foreach ( $list as $email ) {
+			if ( ! is_string( $email ) ) {
+				continue;
+			}
+
+			$email = strtolower( trim( $email ) );
+			if ( is_email( $email ) && ! in_array( $email, $picker, true ) ) {
+				$picker[] = $email;
+			}
+		}
+
+		return $picker;
+	}
+
+	/**
+	 * FluentCRM's global From address, or empty when unset.
+	 */
+	private static function defaultSender(): string {
+		$settings = get_option( 'fluentcrm-global-settings', [] );
+		$email    = is_array( $settings ) ? ( $settings['email_settings']['from_email'] ?? '' ) : '';
+
+		return is_string( $email ) ? $email : '';
 	}
 
 	/**
