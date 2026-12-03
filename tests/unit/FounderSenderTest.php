@@ -196,6 +196,28 @@ class FounderSenderTest extends TestCase {
 		$this->assertNull( FounderSender::active() );
 	}
 
+	public function test_founder_email_gets_list_id_for_gmail_filters() {
+		$atts = $this->send( $this->founderHeaders() );
+
+		$this->assertContains( 'List-Id: ' . FounderSender::LIST_ID, $atts['headers'] );
+	}
+
+	public function test_list_id_is_not_added_to_other_emails_or_duplicated() {
+		$plain = $this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
+		$this->assertSame( [ 'From: Team GravityKit <hello@gravitykit.com>' ], $plain['headers'] );
+
+		$forged = $this->send( [ self::FOUNDER_FROM, FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ] );
+		$this->assertSame( [ self::FOUNDER_FROM ], $forged['headers'] );
+
+		$headers   = $this->founderHeaders();
+		$headers[] = 'List-Id: Existing <existing.example.com>';
+		$atts      = $this->send( $headers );
+		$lists     = array_filter( $atts['headers'], function ( $h ) {
+			return 0 === stripos( $h, 'List-Id:' );
+		} );
+		$this->assertSame( [ 'List-Id: Existing <existing.example.com>' ], array_values( $lists ) );
+	}
+
 	public function test_status_update_disarms_and_other_updates_do_not() {
 		$this->send( $this->founderHeaders() );
 

@@ -19,6 +19,12 @@ class FounderSender {
 	public const HEADER = 'X-GK-Founder-Sender';
 
 	/**
+	 * Added to every founder email. Gmail filters cannot match `X-` headers but can match this one:
+	 * `list:founder-emails.gravitykit.com`.
+	 */
+	public const LIST_ID = 'GravityKit founder emails <founder-emails.gravitykit.com>';
+
+	/**
 	 * Founder emails must stay on the domain whose DMARC alignment was checked.
 	 */
 	private const ALLOWED_DOMAIN = 'gravitykit.com';
@@ -107,6 +113,7 @@ class FounderSender {
 			$lines      = $was_string ? preg_split( '/\r\n|\r|\n/', $atts['headers'] ) : (array) $atts['headers'];
 			$marker     = null;
 			$from       = '';
+			$has_list   = false;
 			$kept       = [];
 
 			foreach ( $lines as $line ) {
@@ -128,6 +135,10 @@ class FounderSender {
 					$from = $value;
 				}
 
+				if ( 'list-id' === $name ) {
+					$has_list = true;
+				}
+
 				$kept[] = $line;
 			}
 
@@ -135,10 +146,14 @@ class FounderSender {
 				return $atts;
 			}
 
-			$atts['headers'] = $was_string ? implode( "\r\n", $kept ) : $kept;
-
 			$token_matches = null !== self::$token && hash_equals( self::$token, $marker );
 			$sender        = $token_matches ? self::senderFor( self::parseAddress( $from ) ) : null;
+
+			if ( null !== $sender && ! $has_list ) {
+				$kept[] = 'List-Id: ' . self::LIST_ID;
+			}
+
+			$atts['headers'] = $was_string ? implode( "\r\n", $kept ) : $kept;
 
 			if ( null !== $sender ) {
 				$typed_name   = self::cleanName( self::parseName( $from ) );
