@@ -91,11 +91,12 @@ class FounderSenderTest extends TestCase {
 		$this->assertSame( [], $GLOBALS['test_filters'] );
 	}
 
-	public function test_register_hooks_both_connectors() {
+	public function test_register_hooks_the_founder_connector_only() {
 		FounderSender::register();
 
-		$this->assertArrayHasKey( 'option_gravitysmtp_amazon', $GLOBALS['test_filters'] );
 		$this->assertArrayHasKey( 'option_gravitysmtp_mailgun', $GLOBALS['test_filters'] );
+		$this->assertArrayNotHasKey( 'option_gravitysmtp_amazon', $GLOBALS['test_filters'] );
+		$this->assertArrayHasKey( 'gravitysmtp_connector_for_sending', $GLOBALS['test_filters'] );
 		$this->assertArrayHasKey( 'fluent_crm/email_headers', $GLOBALS['test_filters'] );
 	}
 
@@ -228,18 +229,41 @@ class FounderSenderTest extends TestCase {
 		$this->assertNull( FounderSender::active() );
 	}
 
-	public function test_primary_failure_then_retry_rearms_for_backup() {
+	public function test_second_attempt_with_original_headers_rearms() {
 		$headers = $this->founderHeaders();
 
 		$this->send( $headers );
 		FounderSender::afterMailUpdated( 7, [ 'status' => 'failed' ] );
 		$this->assertNull( FounderSender::active() );
 
-		$this->send( $headers ); // Gravity SMTP retries with the original headers.
-		$amazon = json_decode( FounderSender::filterConnectorSettings( '{"from_email":"hello@gravitykit.com","region":"us-east-2"}' ), true );
+		$this->send( $headers );
+		$this->assertSame( self::FOUNDER, json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true )['from_email'] );
+	}
 
-		$this->assertSame( self::FOUNDER, $amazon['from_email'] );
-		$this->assertSame( 'us-east-2', $amazon['region'] );
+	public function test_founder_email_is_forced_to_mailgun() {
+		$route = FounderSender::routeConnector( 'amazon', [ 'headers' => $this->founderHeaders() ] );
+
+		$this->assertSame( [ 'force' => true, 'connector' => 'mailgun' ], $route );
+	}
+
+	public function test_other_emails_keep_their_connector() {
+		$this->assertSame( 'amazon', FounderSender::routeConnector( 'amazon', [ 'headers' => [ 'From: Team GravityKit <hello@gravitykit.com>' ] ] ) );
+
+		$this->founderHeaders();
+		$forged = [ self::FOUNDER_FROM, FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ];
+		$this->assertSame( 'amazon', FounderSender::routeConnector( 'amazon', [ 'headers' => $forged ] ) );
+
+		$this->assertFalse( FounderSender::routeConnector( false, null ) );
+	}
+
+	public function test_connector_can_be_changed_by_filter() {
+		$GLOBALS['test_apply_filters']['customcrm/founder_sender/connector'] = [ function () {
+			return 'amazon';
+		} ];
+
+		$route = FounderSender::routeConnector( false, [ 'headers' => $this->founderHeaders() ] );
+
+		$this->assertSame( 'amazon', $route['connector'] );
 	}
 
 	public function test_non_string_or_broken_option_is_returned_unchanged() {

@@ -56,9 +56,34 @@ class FounderSender {
 		add_filter( 'fluent_crm/email_headers', [ self::class, 'tagHeaders' ], 999, 2 );
 		add_filter( 'wp_mail', [ self::class, 'armForMessage' ], 9999, 1 );
 		add_action( 'gravitysmtp_after_mail_updated', [ self::class, 'afterMailUpdated' ], 10, 2 );
+		// After Gravity SMTP's primary/backup (10) and conditional routing (11) handlers.
+		add_filter( 'gravitysmtp_connector_for_sending', [ self::class, 'routeConnector' ], 99, 2 );
+		add_filter( 'option_gravitysmtp_' . self::connector(), [ self::class, 'filterConnectorSettings' ], 999, 1 );
+	}
 
-		foreach ( self::connectors() as $connector ) {
-			add_filter( 'option_gravitysmtp_' . $connector, [ self::class, 'filterConnectorSettings' ], 999, 1 );
+	/**
+	 * Sends founder emails through one connector only, with no backup retry.
+	 *
+	 * The SES user on production may only send as hello@, so SES would refuse every founder email.
+	 * `force` is Gravity SMTP's own form (its test-send button uses it); a plain connector name
+	 * would retry the same connector after a failure instead of stopping.
+	 *
+	 * @param string|bool|array $current Connector chosen so far.
+	 * @param array             $email   wp_mail() arguments with the original headers.
+	 * @return string|bool|array
+	 */
+	public static function routeConnector( $current, $email = [] ) {
+		try {
+			$headers   = is_array( $email ) ? ( $email['headers'] ?? '' ) : '';
+			$inspected = self::inspectHeaders( $headers );
+			if ( null === $inspected || null === self::senderFromInspection( $inspected ) ) {
+				return $current;
+			}
+
+			return [ 'force' => true, 'connector' => self::connector() ];
+		} catch ( \Throwable $e ) {
+			error_log( 'FounderSender::routeConnector: ' . $e->getMessage() );
+			return $current;
 		}
 	}
 
@@ -104,56 +129,20 @@ class FounderSender {
 				return $atts;
 			}
 
-			$raw = is_string( $atts['headers'] ) ? $atts['headers'] : implode( "\n", array_filter( (array) $atts['headers'], 'is_string' ) );
-			if ( false === stripos( $raw, self::HEADER ) ) {
+			$inspected = self::inspectHeaders( $atts['headers'] );
+			if ( null === $inspected ) {
 				return $atts;
 			}
 
-			$was_string = is_string( $atts['headers'] );
-			$lines      = $was_string ? preg_split( '/\r\n|\r|\n/', $atts['headers'] ) : (array) $atts['headers'];
-			$marker     = null;
-			$from       = '';
-			$has_list   = false;
-			$kept       = [];
+			$sender = self::senderFromInspection( $inspected );
+			$kept   = $inspected['kept'];
+			$from   = $inspected['from'];
 
-			foreach ( $lines as $line ) {
-				if ( ! is_string( $line ) ) {
-					$kept[] = $line;
-					continue;
-				}
-
-				$colon = strpos( $line, ':' );
-				$name  = false === $colon ? '' : strtolower( trim( substr( $line, 0, $colon ) ) );
-				$value = false === $colon ? '' : trim( substr( $line, $colon + 1 ) );
-
-				if ( strtolower( self::HEADER ) === $name ) {
-					$marker = $value;
-					continue;
-				}
-
-				if ( 'from' === $name ) {
-					$from = $value;
-				}
-
-				if ( 'list-id' === $name ) {
-					$has_list = true;
-				}
-
-				$kept[] = $line;
-			}
-
-			if ( null === $marker ) {
-				return $atts;
-			}
-
-			$token_matches = null !== self::$token && hash_equals( self::$token, $marker );
-			$sender        = $token_matches ? self::senderFor( self::parseAddress( $from ) ) : null;
-
-			if ( null !== $sender && ! $has_list ) {
+			if ( null !== $sender && ! $inspected['has_list'] ) {
 				$kept[] = 'List-Id: ' . self::LIST_ID;
 			}
 
-			$atts['headers'] = $was_string ? implode( "\r\n", $kept ) : $kept;
+			$atts['headers'] = $inspected['was_string'] ? implode( "\r\n", $kept ) : $kept;
 
 			if ( null !== $sender ) {
 				$typed_name   = self::cleanName( self::parseName( $from ) );
@@ -250,15 +239,12 @@ class FounderSender {
 	}
 
 	/**
-	 * Gravity SMTP connectors whose settings are swapped. Covers both the primary and the backup,
-	 * so a retry on the backup keeps the founder From.
-	 *
-	 * @return string[]
+	 * The Gravity SMTP connector founder emails are sent through.
 	 */
-	public static function connectors(): array {
-		$connectors = apply_filters( 'customcrm/founder_sender/connectors', [ 'amazon', 'mailgun' ] );
+	public static function connector(): string {
+		$connector = apply_filters( 'customcrm/founder_sender/connector', 'mailgun' );
 
-		return is_array( $connectors ) ? array_values( array_filter( array_map( 'strval', $connectors ) ) ) : [];
+		return is_string( $connector ) && '' !== $connector ? $connector : 'mailgun';
 	}
 
 	/**
@@ -276,6 +262,74 @@ class FounderSender {
 	 */
 	public static function active(): ?array {
 		return self::$active;
+	}
+
+	/**
+	 * Splits headers and pulls out the marker. Null when there is no marker.
+	 *
+	 * @param string|array $headers wp_mail() headers.
+	 * @return array{kept:array,marker:string,from:string,has_list:bool,was_string:bool}|null
+	 */
+	private static function inspectHeaders( $headers ): ?array {
+		if ( empty( $headers ) ) {
+			return null;
+		}
+
+		$was_string = is_string( $headers );
+		$raw        = $was_string ? $headers : implode( "\n", array_filter( (array) $headers, 'is_string' ) );
+		if ( false === stripos( $raw, self::HEADER ) ) {
+			return null;
+		}
+
+		$lines    = $was_string ? preg_split( '/\r\n|\r|\n/', $headers ) : (array) $headers;
+		$marker   = null;
+		$from     = '';
+		$has_list = false;
+		$kept     = [];
+
+		foreach ( $lines as $line ) {
+			if ( ! is_string( $line ) ) {
+				$kept[] = $line;
+				continue;
+			}
+
+			$colon = strpos( $line, ':' );
+			$name  = false === $colon ? '' : strtolower( trim( substr( $line, 0, $colon ) ) );
+			$value = false === $colon ? '' : trim( substr( $line, $colon + 1 ) );
+
+			if ( strtolower( self::HEADER ) === $name ) {
+				$marker = $value;
+				continue;
+			}
+
+			if ( 'from' === $name ) {
+				$from = $value;
+			}
+
+			if ( 'list-id' === $name ) {
+				$has_list = true;
+			}
+
+			$kept[] = $line;
+		}
+
+		if ( null === $marker ) {
+			return null;
+		}
+
+		return compact( 'kept', 'marker', 'from', 'has_list', 'was_string' );
+	}
+
+	/**
+	 * The allowlist entry, when the marker carries this request's token and From is allowlisted.
+	 *
+	 * @param array $inspected Result of inspectHeaders().
+	 * @return array{email:string,name:string,reply_to:string}|null
+	 */
+	private static function senderFromInspection( array $inspected ): ?array {
+		$token_matches = null !== self::$token && hash_equals( self::$token, $inspected['marker'] );
+
+		return $token_matches ? self::senderFor( self::parseAddress( $inspected['from'] ) ) : null;
 	}
 
 	/**
