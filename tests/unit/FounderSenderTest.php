@@ -11,6 +11,8 @@ class FounderSenderTest extends TestCase {
 
 	private const FOUNDER = 'founder@gravitykit.com';
 
+	private const FOUNDER_FROM = 'From: Pat Founder <founder@gravitykit.com>';
+
 	private const MAILGUN = '{"is_primary":true,"api_key":"","from_email":"hello@gravitykit.com","force_from_email":true,"from_name":"Team GravityKit","force_from_name":true,"region":"us","domain":"mg.gravitykit.com","use_return_path":true}';
 
 	protected function setUp(): void {
@@ -128,20 +130,25 @@ class FounderSenderTest extends TestCase {
 		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
 	}
 
-	public function test_wrong_token_does_not_arm_and_marker_is_removed() {
-		$this->founderHeaders(); // Creates this request's token.
+	/**
+	 * @dataProvider tokenStates
+	 */
+	public function test_forged_marker_does_not_arm_and_is_removed( bool $request_has_token ) {
+		if ( $request_has_token ) {
+			$this->founderHeaders();
+		}
 
-		$atts = $this->send( [ 'From: Pat Founder <' . self::FOUNDER . '>', FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ] );
+		$atts = $this->send( [ self::FOUNDER_FROM, FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ] );
 
 		$this->assertNull( FounderSender::active() );
 		$this->assertCount( 0, $this->markerLines( $atts['headers'] ) );
 	}
 
-	public function test_marker_without_token_in_request_does_not_arm() {
-		$atts = $this->send( [ 'From: Pat Founder <' . self::FOUNDER . '>', FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ] );
-
-		$this->assertNull( FounderSender::active() );
-		$this->assertCount( 0, $this->markerLines( $atts['headers'] ) );
+	public function tokenStates(): array {
+		return [
+			'token exists in request' => [ true ],
+			'no token in request'     => [ false ],
+		];
 	}
 
 	public function test_right_token_but_from_changed_off_list_does_not_arm() {
@@ -164,7 +171,7 @@ class FounderSenderTest extends TestCase {
 		$string_atts = FounderSender::armForMessage( [ 'headers' => implode( "\r\n", $headers ) ] );
 		$this->assertIsString( $string_atts['headers'] );
 		$this->assertStringNotContainsString( FounderSender::HEADER, $string_atts['headers'] );
-		$this->assertStringContainsString( 'From: Pat Founder <' . self::FOUNDER . '>', $string_atts['headers'] );
+		$this->assertStringContainsString( self::FOUNDER_FROM, $string_atts['headers'] );
 		$this->assertNotNull( FounderSender::active() );
 	}
 
@@ -222,7 +229,7 @@ class FounderSenderTest extends TestCase {
 	}
 
 	public function test_data_without_headers_key_returns_headers_unchanged() {
-		$headers = [ 'From: Pat Founder <' . self::FOUNDER . '>' ];
+		$headers = [ self::FOUNDER_FROM ];
 
 		$this->assertSame( $headers, FounderSender::tagHeaders( $headers, [] ) );
 		$this->assertSame( $headers, FounderSender::tagHeaders( $headers, null ) );

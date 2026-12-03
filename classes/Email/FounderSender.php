@@ -98,15 +98,20 @@ class FounderSender {
 				return $atts;
 			}
 
+			$raw = is_string( $atts['headers'] ) ? $atts['headers'] : implode( "\n", array_filter( (array) $atts['headers'], 'is_string' ) );
+			if ( false === stripos( $raw, self::HEADER ) ) {
+				return $atts;
+			}
+
 			$was_string = is_string( $atts['headers'] );
 			$lines      = $was_string ? preg_split( '/\r\n|\r|\n/', $atts['headers'] ) : (array) $atts['headers'];
 			$marker     = null;
 			$from       = '';
 			$kept       = [];
 
-			foreach ( $lines as $key => $line ) {
+			foreach ( $lines as $line ) {
 				if ( ! is_string( $line ) ) {
-					$kept[ $key ] = $line;
+					$kept[] = $line;
 					continue;
 				}
 
@@ -123,14 +128,14 @@ class FounderSender {
 					$from = $value;
 				}
 
-				$kept[ $key ] = $line;
+				$kept[] = $line;
 			}
 
 			if ( null === $marker ) {
 				return $atts;
 			}
 
-			$atts['headers'] = $was_string ? implode( "\r\n", $kept ) : array_values( $kept );
+			$atts['headers'] = $was_string ? implode( "\r\n", $kept ) : $kept;
 
 			$token_matches = null !== self::$token && hash_equals( self::$token, $marker );
 			$sender        = $token_matches ? self::senderFor( self::parseAddress( $from ) ) : null;
@@ -315,7 +320,7 @@ class FounderSender {
 	 *
 	 * @param string $from From header value.
 	 */
-	public static function parseName( string $from ): string {
+	private static function parseName( string $from ): string {
 		$from = trim( $from );
 		if ( ! preg_match( '/^(.*)<[^<>]+>\s*$/s', $from, $match ) ) {
 			return '';
@@ -338,10 +343,6 @@ class FounderSender {
 		$name = preg_replace( '/[\x00-\x1F\x7F"]+/u', ' ', $name );
 		$name = trim( preg_replace( '/\s+/u', ' ', (string) $name ) );
 
-		if ( function_exists( 'mb_substr' ) ) {
-			return trim( mb_substr( $name, 0, self::MAX_NAME_LENGTH ) );
-		}
-
-		return trim( substr( $name, 0, self::MAX_NAME_LENGTH ) );
+		return trim( mb_substr( $name, 0, self::MAX_NAME_LENGTH ) );
 	}
 }
