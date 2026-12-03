@@ -127,6 +127,19 @@ Delivers a campaign on its picked date, inside a window (8:00-11:00 by default) 
 - **After a FluentCRM update,** run the checks below before the next local-time campaign. The plugin relies on `CampaignProcessor::processEmails()`, `Helper::acquireDbLock()`, the `fc_campaign_emails` columns, `fluentcrm_process_scheduled_tasks_init`, `fluent_crm/campaign_scheduled`, `fluent_crm/email_url_clicked` and the MCP ability name `fluent-crm/change-campaign-status`. If the panel's anchors in the schedule step change, the checkbox does not show; a campaign already set to local time still plans normally.
 - Checks: `tests/gkclone/local-time-checks.php`, run with `wp eval-file` in a gkclone container, inside a rolled-back transaction. Also `docker cp fluent-crm-custom-features.php` to `/tmp/` in the container, or the check that the bootstrap adds the MCP guard at load time is skipped. The panel itself was checked in a headless browser against FluentCRM 3.2.0's schedule step.
 
+## Founder sender (`classes/Email/FounderSender.php`)
+
+Lets a FluentCRM email send From a founder address instead of hello@, for personal follow-ups ("Re: …" a few minutes after an automated email). Gravity SMTP forces From hello@ on every connector, so FluentCRM's "Set Custom From Name and Email" did nothing before this.
+
+- **Off until the option lists a sender:** `wp option update customcrm_founder_senders '{"<address>@gravitykit.com":{"name":"<Name>","reply_to":"<address>@gravitykit.com"}}' --format=json`. Delete the option to turn it off; it takes effect on the next email. Addresses outside `@gravitykit.com` are ignored.
+- **Only FluentCRM emails change.** `fluent_crm/email_headers` adds an `X-GK-Founder-Sender` header with a per-request token when the email's From is on the list; the `wp_mail` filter strips it and arms only for a matching token; while armed, `option_gravitysmtp_amazon` / `option_gravitysmtp_mailgun` swap the forced From, name and Reply-To; `gravitysmtp_after_mail_updated` disarms. A Gravity Forms or EDD email with the same From still goes out as hello@.
+- **From name** is what the FluentCRM email sets, else the option's `name`. **Reply-To** is always the option's `reply_to` (default: the sender); the email's own Reply-To fields are ignored.
+- **Production sends with SES first, Mailgun as backup** (`GRAVITYSMTP_INTEGRATION_PRIMARY` / `_BACKUP` in `wp-convesio.php`, which win over the Gravity SMTP screen). Both are covered. If SES has only hello@ verified, SES refuses the founder address and Gravity SMTP retries on Mailgun.
+- **Gravity SMTP "Resend" sends From hello@** (a new request, no token).
+- Filters: `customcrm/founder_sender/enabled`, `customcrm/founder_sender/senders`, `customcrm/founder_sender/connectors`.
+- **After a Gravity SMTP update,** re-check: `Connector_Base::get_from()` still reads the forced From from settings, `Opts_Data_Store::get_opts()` still calls `get_option( 'gravitysmtp_<name>' )`, `Mail_Handler::mail()` and `Connector_Base::init()` still pass the original headers through the `wp_mail` filter, and `Event_Model::update()` still fires `gravitysmtp_after_mail_updated`. A `GRAVITYSMTP_<CONNECTOR>_FROM_EMAIL` constant would override all of this.
+- Unit tests: `tests/unit/FounderSenderTest.php`.
+
 ## Copy rules (Zack)
 
 - **Ask, don't order.** When the email asks the reader to do something for us, say please: "If someone else approves purchases, please forward them this email." Offers of help stay as written ("just reply and we'll sort it out").

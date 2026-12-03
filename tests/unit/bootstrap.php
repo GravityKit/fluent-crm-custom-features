@@ -81,6 +81,18 @@ function add_filter( $hook, $callback, $priority = 10, $args = 1 ) {
 	return true;
 }
 
+function add_action( $hook, $callback, $priority = 10, $args = 1 ) {
+	return add_filter( $hook, $callback, $priority, $args );
+}
+
+function is_email( $email ) {
+	return false !== filter_var( (string) $email, FILTER_VALIDATE_EMAIL ) ? $email : false;
+}
+
+function wp_json_encode( $data, $options = 0, $depth = 512 ) {
+	return json_encode( $data, $options, $depth );
+}
+
 /**
  * Same contract as WordPress for the (key, value, url) and (array, url) forms used here. Like
  * WordPress, values are NOT encoded, so a test sees exactly what the code passes in.

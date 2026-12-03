@@ -1,0 +1,256 @@
+<?php
+
+use CustomCRM\Email\FounderSender;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Calls the hooks in the order Gravity SMTP runs them for one FluentCRM email:
+ * tagHeaders, then armForMessage, then the option filter, then afterMailUpdated.
+ */
+class FounderSenderTest extends TestCase {
+
+	private const FOUNDER = 'founder@gravitykit.com';
+
+	private const MAILGUN = '{"is_primary":true,"api_key":"","from_email":"hello@gravitykit.com","force_from_email":true,"from_name":"Team GravityKit","force_from_name":true,"region":"us","domain":"mg.gravitykit.com","use_return_path":true}';
+
+	protected function setUp(): void {
+		FounderSender::reset();
+		$GLOBALS['test_options']       = [
+			FounderSender::OPTION => [
+				self::FOUNDER => [ 'name' => 'Pat Founder', 'reply_to' => self::FOUNDER ],
+			],
+		];
+		$GLOBALS['test_apply_filters'] = [];
+		$GLOBALS['test_filters']       = [];
+	}
+
+	private function fluentHeaders( string $from ): array {
+		$headers = [ 'Content-Type: text/html; charset=UTF-8', 'From: ' . $from ];
+		return FounderSender::tagHeaders( $headers, [ 'headers' => [ 'From' => $from ] ] );
+	}
+
+	private function founderHeaders(): array {
+		return $this->fluentHeaders( 'Pat Founder <' . self::FOUNDER . '>' );
+	}
+
+	private function markerLines( array $headers ): array {
+		return array_values( array_filter( $headers, function ( $h ) {
+			return 0 === stripos( $h, FounderSender::HEADER . ':' );
+		} ) );
+	}
+
+	private function send( array $headers ): array {
+		return FounderSender::armForMessage( [ 'to' => 'a@example.com', 'subject' => 's', 'message' => 'm', 'headers' => $headers, 'attachments' => [] ] );
+	}
+
+	public function test_allowlisted_from_gets_one_marker_with_token() {
+		$markers = $this->markerLines( $this->founderHeaders() );
+
+		$this->assertCount( 1, $markers );
+		$this->assertMatchesRegularExpression( '/^X-GK-Founder-Sender: [0-9a-f]{32}$/', $markers[0] );
+	}
+
+	public function test_from_not_on_list_is_not_tagged() {
+		$headers = $this->fluentHeaders( 'Team GravityKit <hello@gravitykit.com>' );
+
+		$this->assertCount( 0, $this->markerLines( $headers ) );
+	}
+
+	/**
+	 * @dataProvider fromFormats
+	 */
+	public function test_address_parsing( string $from, string $expected ) {
+		$this->assertSame( $expected, FounderSender::parseAddress( $from ) );
+	}
+
+	public function fromFormats(): array {
+		return [
+			'name and address' => [ 'Pat Founder <founder@gravitykit.com>', 'founder@gravitykit.com' ],
+			'bare address'     => [ 'founder@gravitykit.com', 'founder@gravitykit.com' ],
+			'mixed case'       => [ 'Pat <Founder@GravityKit.com>', 'founder@gravitykit.com' ],
+			'quoted comma'     => [ '"Founder, Pat" <founder@gravitykit.com>', 'founder@gravitykit.com' ],
+		];
+	}
+
+	public function test_empty_allowlist_tags_nothing_and_leaves_option_alone() {
+		$GLOBALS['test_options'] = [];
+
+		$headers = $this->founderHeaders();
+		$this->assertCount( 0, $this->markerLines( $headers ) );
+		$this->send( $headers );
+		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
+	}
+
+	public function test_register_adds_no_hooks_with_empty_allowlist() {
+		$GLOBALS['test_options'] = [];
+
+		FounderSender::register();
+
+		$this->assertSame( [], $GLOBALS['test_filters'] );
+	}
+
+	public function test_register_hooks_both_connectors() {
+		FounderSender::register();
+
+		$this->assertArrayHasKey( 'option_gravitysmtp_amazon', $GLOBALS['test_filters'] );
+		$this->assertArrayHasKey( 'option_gravitysmtp_mailgun', $GLOBALS['test_filters'] );
+		$this->assertArrayHasKey( 'fluent_crm/email_headers', $GLOBALS['test_filters'] );
+	}
+
+	public function test_sender_outside_gravitykit_domain_is_ignored() {
+		$GLOBALS['test_options'][ FounderSender::OPTION ]['someone@example.com']          = [ 'name' => 'X' ];
+		$GLOBALS['test_options'][ FounderSender::OPTION ]['a@gravitykit.com.example.net'] = [ 'name' => 'Y' ];
+
+		$this->assertSame( [ self::FOUNDER ], array_keys( FounderSender::senders() ) );
+		$this->assertCount( 0, $this->markerLines( $this->fluentHeaders( 'X <someone@example.com>' ) ) );
+	}
+
+	public function test_armed_swaps_six_keys_and_keeps_the_rest() {
+		$this->send( $this->founderHeaders() );
+
+		$out = json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true );
+		$in  = json_decode( self::MAILGUN, true );
+
+		$this->assertSame( self::FOUNDER, $out['from_email'] );
+		$this->assertTrue( $out['force_from_email'] );
+		$this->assertSame( 'Pat Founder', $out['from_name'] );
+		$this->assertTrue( $out['force_from_name'] );
+		$this->assertSame( self::FOUNDER, $out['reply_to_email'] );
+		$this->assertTrue( $out['force_reply_to_email'] );
+		foreach ( [ 'api_key', 'domain', 'region', 'use_return_path', 'is_primary' ] as $key ) {
+			$this->assertSame( $in[ $key ], $out[ $key ], $key );
+		}
+	}
+
+	public function test_not_armed_returns_option_byte_for_byte() {
+		$this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
+
+		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
+	}
+
+	public function test_wrong_token_does_not_arm_and_marker_is_removed() {
+		$this->founderHeaders(); // Creates this request's token.
+
+		$atts = $this->send( [ 'From: Pat Founder <' . self::FOUNDER . '>', FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ] );
+
+		$this->assertNull( FounderSender::active() );
+		$this->assertCount( 0, $this->markerLines( $atts['headers'] ) );
+	}
+
+	public function test_marker_without_token_in_request_does_not_arm() {
+		$atts = $this->send( [ 'From: Pat Founder <' . self::FOUNDER . '>', FounderSender::HEADER . ': ' . str_repeat( 'a', 32 ) ] );
+
+		$this->assertNull( FounderSender::active() );
+		$this->assertCount( 0, $this->markerLines( $atts['headers'] ) );
+	}
+
+	public function test_right_token_but_from_changed_off_list_does_not_arm() {
+		$headers    = $this->founderHeaders();
+		$headers[1] = 'From: Someone <hello@gravitykit.com>';
+
+		$this->send( $headers );
+
+		$this->assertNull( FounderSender::active() );
+	}
+
+	public function test_marker_removed_from_array_and_string_headers_keeping_type() {
+		$headers = $this->founderHeaders();
+
+		$array_atts = $this->send( $headers );
+		$this->assertIsArray( $array_atts['headers'] );
+		$this->assertCount( 0, $this->markerLines( $array_atts['headers'] ) );
+		$this->assertNotNull( FounderSender::active() );
+
+		$string_atts = FounderSender::armForMessage( [ 'headers' => implode( "\r\n", $headers ) ] );
+		$this->assertIsString( $string_atts['headers'] );
+		$this->assertStringNotContainsString( FounderSender::HEADER, $string_atts['headers'] );
+		$this->assertStringContainsString( 'From: Pat Founder <' . self::FOUNDER . '>', $string_atts['headers'] );
+		$this->assertNotNull( FounderSender::active() );
+	}
+
+	/**
+	 * The state from one message must never reach the next one in a batch.
+	 */
+	public function test_second_message_in_a_row_is_not_armed() {
+		$this->send( $this->founderHeaders() );
+		$this->assertNotNull( FounderSender::active() );
+
+		$this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
+
+		$this->assertNull( FounderSender::active() );
+		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
+	}
+
+	public function test_message_without_headers_disarms() {
+		$this->send( $this->founderHeaders() );
+
+		FounderSender::armForMessage( [ 'to' => 'a@example.com', 'headers' => '' ] );
+
+		$this->assertNull( FounderSender::active() );
+	}
+
+	public function test_status_update_disarms_and_other_updates_do_not() {
+		$this->send( $this->founderHeaders() );
+
+		FounderSender::afterMailUpdated( 5, [ 'message' => 'x' ] );
+		$this->assertNotNull( FounderSender::active() );
+
+		FounderSender::afterMailUpdated( 5, [ 'status' => 'sent' ] );
+		$this->assertNull( FounderSender::active() );
+	}
+
+	public function test_primary_failure_then_retry_rearms_for_backup() {
+		$headers = $this->founderHeaders();
+
+		$this->send( $headers );
+		FounderSender::afterMailUpdated( 7, [ 'status' => 'failed' ] );
+		$this->assertNull( FounderSender::active() );
+
+		$this->send( $headers ); // Gravity SMTP retries with the original headers.
+		$amazon = json_decode( FounderSender::filterConnectorSettings( '{"from_email":"hello@gravitykit.com","region":"us-east-2"}' ), true );
+
+		$this->assertSame( self::FOUNDER, $amazon['from_email'] );
+		$this->assertSame( 'us-east-2', $amazon['region'] );
+	}
+
+	public function test_non_string_or_broken_option_is_returned_unchanged() {
+		$this->send( $this->founderHeaders() );
+
+		$this->assertSame( [ 'a' => 1 ], FounderSender::filterConnectorSettings( [ 'a' => 1 ] ) );
+		$this->assertSame( '{broken', FounderSender::filterConnectorSettings( '{broken' ) );
+		$this->assertFalse( FounderSender::filterConnectorSettings( false ) );
+	}
+
+	public function test_data_without_headers_key_returns_headers_unchanged() {
+		$headers = [ 'From: Pat Founder <' . self::FOUNDER . '>' ];
+
+		$this->assertSame( $headers, FounderSender::tagHeaders( $headers, [] ) );
+		$this->assertSame( $headers, FounderSender::tagHeaders( $headers, null ) );
+	}
+
+	public function test_typed_name_is_used_and_cleaned() {
+		$this->send( $this->fluentHeaders( '"Pat \"the founder\"" <' . self::FOUNDER . '>' ) );
+		$this->assertSame( 'Pat the founder', FounderSender::active()['name'] );
+
+		$this->assertSame( 'Pat Founder', FounderSender::cleanName( "Pat\r\nFounder" ) );
+		$this->assertSame( 64, strlen( FounderSender::cleanName( str_repeat( 'a', 100 ) ) ) );
+	}
+
+	public function test_bare_address_falls_back_to_allowlist_name() {
+		$this->send( $this->fluentHeaders( self::FOUNDER ) );
+
+		$this->assertSame( 'Pat Founder', FounderSender::active()['name'] );
+	}
+
+	public function test_missing_reply_to_defaults_to_sender() {
+		$GLOBALS['test_options'][ FounderSender::OPTION ] = [ self::FOUNDER => [ 'name' => 'Pat Founder' ] ];
+
+		$this->assertSame( self::FOUNDER, FounderSender::senders()[ self::FOUNDER ]['reply_to'] );
+	}
+
+	public function test_option_stored_as_json_string_is_read() {
+		$GLOBALS['test_options'][ FounderSender::OPTION ] = '{"founder@gravitykit.com":{"name":"Pat Founder"}}';
+
+		$this->assertArrayHasKey( self::FOUNDER, FounderSender::senders() );
+	}
+}
