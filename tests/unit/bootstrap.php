@@ -182,6 +182,29 @@ function current_time( $type ) {
 	return '2026-12-04 10:00:00';
 }
 
+if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
+	define( 'HOUR_IN_SECONDS', 3600 );
+}
+
+if ( ! defined( 'DAY_IN_SECONDS' ) ) {
+	define( 'DAY_IN_SECONDS', 86400 );
+}
+
+$GLOBALS['test_cron'] = [];
+
+function wp_next_scheduled( $hook ) {
+	return $GLOBALS['test_cron'][ $hook ] ?? false;
+}
+
+function wp_schedule_event( $timestamp, $recurrence, $hook ) {
+	$GLOBALS['test_cron'][ $hook ] = $timestamp;
+	return true;
+}
+
+function wp_date( $format, $timestamp = null ) {
+	return ( new DateTimeImmutable( '@' . ( $timestamp ?? time() ) ) )->setTimezone( wp_timezone() )->format( $format );
+}
+
 // The merge tag logs errors it swallows; keep them out of the test output.
 ini_set( 'error_log', sys_get_temp_dir() . '/fccf-unit-error.log' );
 

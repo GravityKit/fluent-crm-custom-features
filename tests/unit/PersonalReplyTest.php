@@ -19,6 +19,7 @@ class PersonalReplyFakeWpdb {
 	public $meta       = [];
 	public $inserts    = [];
 	public $queries    = [];
+	public $deletes    = [ 1000, 1000, 12 ];
 
 	public function prepare( $query, ...$args ) {
 		return [ $query, $args ];
@@ -37,6 +38,11 @@ class PersonalReplyFakeWpdb {
 		return $this->meta[ $prepared[1][1] ] ?? null;
 	}
 
+	public function query( $prepared ) {
+		$this->queries[] = $prepared;
+		return array_shift( $this->deletes ) ?? 0;
+	}
+
 	public function insert( $table, $data ) {
 		$this->inserts[] = [ $table, $data ];
 		return 1;
@@ -52,6 +58,8 @@ class PersonalReplyTest extends TestCase {
 
 	protected function setUp(): void {
 		$GLOBALS['test_filters'] = [];
+		$GLOBALS['test_cron']    = [];
+		$GLOBALS['test_options'] = [];
 		PersonalReply::reset();
 
 		$this->wpdb      = new PersonalReplyFakeWpdb();
@@ -110,9 +118,18 @@ class PersonalReplyTest extends TestCase {
 	public function test_register_adds_the_hooks() {
 		PersonalReply::register();
 
-		foreach ( [ 'fluent_crm/email_headers', 'wp_mail', 'gravitysmtp_email_attribute_headers', 'gravitysmtp_after_connector_init', 'http_api_debug', 'gravitysmtp_after_mail_updated' ] as $hook ) {
+		foreach ( [ 'fluent_crm/email_headers', 'wp_mail', 'gravitysmtp_email_attribute_headers', 'gravitysmtp_after_connector_init', 'http_api_debug', 'gravitysmtp_after_mail_updated', 'fluentcrm_before_subscribers_deleted', PersonalReply::CLEANUP_EVENT ] as $hook ) {
 			$this->assertArrayHasKey( $hook, $GLOBALS['test_filters'], $hook );
 		}
+		$this->assertArrayHasKey( PersonalReply::CLEANUP_EVENT, $GLOBALS['test_cron'] );
+	}
+
+	public function test_option_turns_the_feature_off() {
+		$this->assertTrue( PersonalReply::isEnabled() );
+
+		$GLOBALS['test_options'][ PersonalReply::OFF_OPTION ] = '1';
+
+		$this->assertFalse( PersonalReply::isEnabled() );
 	}
 
 	public function test_reply_template_is_in_the_picker_and_counts_as_personal() {
@@ -305,11 +322,12 @@ class PersonalReplyTest extends TestCase {
 		$this->withEarlierEmail();
 		PersonalReply::applyReply( $this->send() );
 
+		$raw = "Date: Fri, 4 Dec 2026\r\nFrom: =?UTF-8?Q?Zack_K=C3=A4tz?=\r\n <zack@gravitykit.com>\r\nSubject: x\r\n\r\nFrom: body line";
 		PersonalReply::captureMessageId(
 			[ 'response' => [ 'code' => 200 ], 'body' => '<SendRawEmailResponse><SendRawEmailResult><MessageId>010f01a2-aaaa-000000</MessageId></SendRawEmailResult></SendRawEmailResponse>' ],
 			'response',
 			'Requests',
-			[ 'body' => 'Action=SendRawEmail&RawMessage.Data=abc' ],
+			[ 'body' => 'Action=SendRawEmail&RawMessage.Data=' . rawurlencode( base64_encode( $raw ) ) ],
 			'https://email.us-east-2.amazonaws.com/'
 		);
 		PersonalReply::captureMessageId( [ 'response' => [ 'code' => 200 ], 'body' => '<MessageId>other</MessageId>' ], 'response', '', [ 'body' => 'Action=SendRawEmail' ], 'https://email.us-east-2.amazonaws.com/' );
@@ -319,7 +337,7 @@ class PersonalReplyTest extends TestCase {
 		$this->assertSame( 'wp_fc_meta', $table );
 		$this->assertSame( [ 'gk_campaign_email', 900, 'message_id' ], [ $row['object_type'], $row['object_id'], $row['key'] ] );
 		$this->assertSame(
-			[ 'id' => '<010f01a2-aaaa-000000@us-east-2.amazonses.com>', 'references' => self::EARLIER_ID, 'subject' => 'Re: Your GravityView license', 'body' => '' ],
+			[ 'id' => '<010f01a2-aaaa-000000@us-east-2.amazonses.com>', 'references' => self::EARLIER_ID, 'subject' => 'Re: Your GravityView license', 'from' => 'Zack Kätz <zack@gravitykit.com>', 'body' => '', 'replied_to' => 880 ],
 			json_decode( $row['value'], true )
 		);
 	}
@@ -350,6 +368,62 @@ class PersonalReplyTest extends TestCase {
 		$headers = [ 'References: <a@b.c>' ];
 
 		$this->assertSame( $headers, PersonalReply::keepReferences( $headers ) );
+	}
+
+	public function test_fallback_reason_is_stored_with_the_email() {
+		$this->withEarlierEmail();
+		$this->wpdb->meta = [];
+		PersonalReply::applyReply( $this->send() );
+
+		PersonalReply::captureMessageId( [ 'response' => [ 'code' => 200 ], 'body' => '<MessageId>m1</MessageId>' ], 'response', '', [ 'body' => 'Action=SendRawEmail' ], 'https://email.us-east-2.amazonaws.com/' );
+
+		$value = json_decode( $this->wpdb->inserts[0][1]['value'], true );
+		$this->assertSame( 'no_message_id', $value['fallback'] );
+		$this->assertArrayNotHasKey( 'replied_to', $value );
+	}
+
+	public function test_non_reply_email_stores_no_outcome() {
+		$email = $this->email( 'simple' );
+		$atts  = PersonalReply::applyReply( [ 'subject' => 's', 'message' => 'm', 'headers' => PersonalReply::prepare( [], [], null, $email ) ] );
+
+		PersonalReply::captureMessageId( [ 'response' => [ 'code' => 200 ], 'body' => '<MessageId>m2</MessageId>' ], 'response', '', [ 'body' => 'Action=SendRawEmail' ], 'https://email.us-east-2.amazonaws.com/' );
+
+		$value = json_decode( $this->wpdb->inserts[0][1]['value'], true );
+		$this->assertSame( [ 'id', 'references', 'subject', 'from', 'body' ], array_keys( $value ) );
+		$this->assertSame( 's', $atts['subject'] );
+	}
+
+	public function test_quote_names_the_from_the_earlier_email_went_out_with() {
+		$this->withEarlierEmail();
+		$this->wpdb->meta[880] = json_encode( [ 'id' => self::EARLIER_ID, 'from' => 'GravityKit <hello@gravitykit.com>', 'body' => '<p>x</p>' ] );
+
+		$atts = PersonalReply::applyReply( $this->send() );
+
+		$this->assertStringContainsString( 'PM GravityKit &lt;hello@gravitykit.com&gt; wrote:', $atts['message'] );
+		$this->assertStringNotContainsString( 'Zack with GravityKit', $atts['message'] );
+	}
+
+	public function test_from_in_a_mailgun_request() {
+		$this->assertSame( 'Zack <zack@gravitykit.com>', PersonalReply::fromInRequest( [ 'body' => [ 'from' => "Zack <zack@gravitykit.com>\r\n" ] ] ) );
+		$this->assertNull( PersonalReply::fromInRequest( [ 'body' => 'Action=SendRawEmail' ] ) );
+		$this->assertNull( PersonalReply::fromInRequest( null ) );
+	}
+
+	public function test_deleting_contacts_deletes_their_rows() {
+		PersonalReply::deleteForContacts( [ '12', 0, 40 ] );
+		PersonalReply::deleteForContacts( [] );
+
+		$this->assertCount( 1, $this->wpdb->queries );
+		$this->assertStringContainsString( 'ce.subscriber_id IN (%d,%d)', $this->wpdb->queries[0][0] );
+		$this->assertSame( [ [ 'gk_campaign_email', 12, 40 ] ], $this->wpdb->queries[0][1] );
+	}
+
+	public function test_old_rows_are_deleted_in_batches_by_site_time() {
+		PersonalReply::deleteOld();
+
+		$this->assertCount( 3, $this->wpdb->queries, 'Stops after a batch under 1000.' );
+		$cutoff = $this->wpdb->queries[0][1][1];
+		$this->assertSame( wp_date( 'Y-m-d', time() - 180 * DAY_IN_SECONDS ), substr( $cutoff, 0, 10 ) );
 	}
 
 	public function test_nothing_is_stored_outside_an_automation_send() {

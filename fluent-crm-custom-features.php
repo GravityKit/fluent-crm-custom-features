@@ -227,7 +227,7 @@ add_action(
 			\CustomCRM\Email\PersonalTemplate::register();
 
 			// Off: a Personal reply sends as a plain Personal email, and no Message-IDs are recorded.
-			if ( apply_filters( 'customcrm/personal_reply/enabled', true ) ) {
+			if ( \CustomCRM\Email\PersonalReply::isEnabled() ) {
 				\CustomCRM\Email\PersonalReply::register();
 			}
 		}

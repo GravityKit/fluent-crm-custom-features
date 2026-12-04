@@ -26,6 +26,21 @@ class PersonalReply {
 	 */
 	public const HEADER = 'X-GK-Thread';
 
+	/**
+	 * Option that turns the reply feature off without a deploy: `wp option update customcrm_personal_reply_off 1`.
+	 */
+	public const OFF_OPTION = 'customcrm_personal_reply_off';
+
+	/**
+	 * Daily event that deletes stored rows older than RETENTION_DAYS.
+	 */
+	public const CLEANUP_EVENT = 'customcrm_personal_reply_cleanup';
+
+	/**
+	 * How long a stored Message-ID and sent HTML are kept. Filter: `customcrm/personal_reply/retention_days`.
+	 */
+	public const RETENTION_DAYS = 180;
+
 	private const QUOTE_MARK = '<!-- gk-reply-quote -->';
 
 	/**
@@ -70,6 +85,13 @@ class PersonalReply {
 	private static $reply_funnels = [];
 
 	/**
+	 * Why the last replyFor() call sent a plain Personal email, or ''.
+	 *
+	 * @var string
+	 */
+	private static $fallback = '';
+
+	/**
 	 * Adds the hooks.
 	 */
 	public static function register(): void {
@@ -80,6 +102,19 @@ class PersonalReply {
 		add_action( 'gravitysmtp_after_connector_init', [ self::class, 'afterConnectorInit' ], 20, 2 );
 		add_action( 'http_api_debug', [ self::class, 'captureMessageId' ], 10, 5 );
 		add_action( 'gravitysmtp_after_mail_updated', [ self::class, 'afterMailUpdated' ], 10, 2 );
+		add_action( 'fluentcrm_before_subscribers_deleted', [ self::class, 'deleteForContacts' ], 10, 1 );
+		add_action( self::CLEANUP_EVENT, [ self::class, 'deleteOld' ] );
+
+		if ( ! wp_next_scheduled( self::CLEANUP_EVENT ) ) {
+			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::CLEANUP_EVENT );
+		}
+	}
+
+	/**
+	 * Whether the reply feature is on: the option is unset and the filter allows it.
+	 */
+	public static function isEnabled(): bool {
+		return ! get_option( self::OFF_OPTION ) && (bool) apply_filters( 'customcrm/personal_reply/enabled', true );
 	}
 
 	/**
@@ -104,6 +139,12 @@ class PersonalReply {
 			$is_reply = PersonalTemplate::REPLY_ID === ( $emailModel->campaign->design_template ?? '' );
 			$reply    = $is_reply ? self::replyFor( $emailModel ) : null;
 
+			// Stored with the email so fallbacks can be counted.
+			$outcome = null;
+			if ( $is_reply ) {
+				$outcome = null !== $reply ? [ 'replied_to' => $reply['replied_to'] ] : [ 'fallback' => self::$fallback ];
+			}
+
 			if ( null !== $reply ) {
 				$headers[] = 'In-Reply-To: ' . $reply['in_reply_to'];
 				$headers[] = 'References: ' . $reply['references'];
@@ -113,6 +154,7 @@ class PersonalReply {
 			self::$pending = [
 				'email_id'  => $email_id,
 				'reply'     => $reply,
+				'outcome'   => $outcome,
 				// Only an automation that can reply needs the sent HTML kept.
 				'keep_body' => self::hasReplyStep( (int) ( $emailModel->campaign->parent_id ?? 0 ) ),
 			];
@@ -238,7 +280,16 @@ class PersonalReply {
 			}
 
 			self::$active['email_id'] = 0;
-			self::store( $email_id, $message_id, self::$active['reply'], (string) ( self::$active['body'] ?? '' ) );
+			self::store(
+				$email_id,
+				[
+					'id'         => $message_id,
+					'references' => (string) ( self::$active['reply']['references'] ?? '' ),
+					'subject'    => (string) ( self::$active['reply']['subject'] ?? '' ),
+					'from'       => (string) self::fromInRequest( $args ),
+					'body'       => (string) ( self::$active['body'] ?? '' ),
+				] + (array) self::$active['outcome']
+			);
 		} catch ( \Throwable $e ) {
 			error_log( 'PersonalReply::captureMessageId: ' . $e->getMessage() );
 		}
@@ -255,6 +306,77 @@ class PersonalReply {
 			self::restoreMailer();
 			self::$active = null;
 		}
+	}
+
+	/**
+	 * The From an email was sent with, read from the SES or Mailgun request, or null.
+	 *
+	 * Gravity SMTP can replace the From FluentCRM set, so the request is the record of what went out.
+	 *
+	 * @param mixed $args Request arguments.
+	 */
+	public static function fromInRequest( $args ): ?string {
+		$body = is_array( $args ) ? ( $args['body'] ?? '' ) : '';
+
+		if ( is_array( $body ) ) {
+			$from = isset( $body['from'] ) && is_string( $body['from'] ) ? $body['from'] : '';
+		} else {
+			parse_str( (string) $body, $fields );
+			$raw     = isset( $fields['RawMessage_Data'] ) ? (string) base64_decode( (string) $fields['RawMessage_Data'], true ) : '';
+			$headers = preg_split( '/\r?\n\r?\n/', $raw, 2 )[0];
+			$headers = preg_replace( '/\r?\n[ \t]+/', ' ', (string) $headers );
+			$from    = preg_match( '/^From:[ \t]*(.+)$/mi', (string) $headers, $found ) ? $found[1] : '';
+			$from    = function_exists( 'iconv_mime_decode' ) ? (string) iconv_mime_decode( $from, ICONV_MIME_DECODE_CONTINUE_ON_ERROR, 'UTF-8' ) : $from;
+		}
+
+		$from = trim( preg_replace( '/[\r\n]+/', ' ', $from ) );
+
+		return '' === $from ? null : $from;
+	}
+
+	/**
+	 * Deletes the stored rows of contacts FluentCRM is about to delete.
+	 *
+	 * @param mixed $subscriber_ids Contact IDs.
+	 */
+	public static function deleteForContacts( $subscriber_ids ): void {
+		global $wpdb;
+
+		$ids = array_values( array_filter( array_map( 'intval', (array) $subscriber_ids ) ) );
+		if ( [] === $ids ) {
+			return;
+		}
+
+		$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+		$wpdb->query(
+			$wpdb->prepare(
+				"DELETE m FROM {$wpdb->prefix}fc_meta m
+				INNER JOIN {$wpdb->prefix}fc_campaign_emails ce ON ce.id = m.object_id
+				WHERE m.object_type = %s AND ce.subscriber_id IN ($placeholders)",
+				array_merge( [ self::META_TYPE ], $ids )
+			)
+		);
+	}
+
+	/**
+	 * Deletes stored rows older than the retention period, a batch at a time.
+	 */
+	public static function deleteOld(): void {
+		global $wpdb;
+
+		$days   = max( 1, (int) apply_filters( 'customcrm/personal_reply/retention_days', self::RETENTION_DAYS ) );
+		// Rows are stamped with current_time( 'mysql' ), site time.
+		$cutoff = wp_date( 'Y-m-d H:i:s', time() - $days * DAY_IN_SECONDS );
+
+		do {
+			$deleted = $wpdb->query(
+				$wpdb->prepare(
+					"DELETE FROM {$wpdb->prefix}fc_meta WHERE object_type = %s AND created_at < %s LIMIT 1000",
+					self::META_TYPE,
+					$cutoff
+				)
+			);
+		} while ( 1000 === $deleted );
 	}
 
 	/**
@@ -385,7 +507,7 @@ class PersonalReply {
 	 * The stored Message-ID of an email, with the references and subject it was sent with, or null.
 	 *
 	 * @param int $email_id CampaignEmail ID.
-	 * @return array{id:string,references:string,subject:string,body:string}|null
+	 * @return array{id:string,references:string,subject:string,from:string,body:string}|null
 	 */
 	public static function storedMessage( int $email_id ): ?array {
 		global $wpdb;
@@ -410,6 +532,7 @@ class PersonalReply {
 			'id'         => $id,
 			'references' => (string) ( $stored['references'] ?? '' ),
 			'subject'    => (string) ( $stored['subject'] ?? '' ),
+			'from'       => (string) ( $stored['from'] ?? '' ),
 			'body'       => (string) ( $stored['body'] ?? '' ),
 		];
 	}
@@ -423,6 +546,7 @@ class PersonalReply {
 		self::$active          = null;
 		self::$mailer_switched = false;
 		self::$reply_funnels   = [];
+		self::$fallback        = '';
 	}
 
 	/**
@@ -436,10 +560,12 @@ class PersonalReply {
 	 * Reply details for a Personal reply, or null to send it as a plain Personal email.
 	 *
 	 * @param object $emailModel The CampaignEmail being sent.
-	 * @return array{subject:string,in_reply_to:string,references:string,quote:string}|null
+	 * @return array{subject:string,in_reply_to:string,references:string,quote:string,replied_to:int}|null
 	 */
 	private static function replyFor( $emailModel ): ?array {
 		global $wpdb;
+
+		self::$fallback = 'no_earlier_email';
 
 		$funnel_id     = (int) ( $emailModel->campaign->parent_id ?? 0 );
 		$subscriber_id = (int) ( $emailModel->subscriber_id ?? 0 );
@@ -466,23 +592,30 @@ class PersonalReply {
 		);
 
 		if ( ! empty( $wpdb->last_error ) ) {
+			self::$fallback = 'database_error';
 			error_log( 'PersonalReply::replyFor: ' . $wpdb->last_error );
 			return null;
 		}
 
-		$stored = is_object( $earlier ) ? self::storedMessage( (int) $earlier->id ) : null;
+		if ( ! is_object( $earlier ) ) {
+			return null;
+		}
+
+		$stored = self::storedMessage( (int) $earlier->id );
 		if ( null === $stored ) {
-			if ( is_object( $earlier ) ) {
-				error_log( sprintf( 'PersonalReply: email %d sent without replying: earlier email %d has no stored Message-ID.', (int) $emailModel->id, (int) $earlier->id ) );
-			}
+			self::$fallback = 'no_message_id';
+			error_log( sprintf( 'PersonalReply: email %d sent without replying: earlier email %d has no stored Message-ID.', (int) $emailModel->id, (int) $earlier->id ) );
 			return null;
 		}
 
 		// An earlier reply went out under "Re: …", not the subject saved on its row.
 		$subject = '' !== $stored['subject'] ? $stored['subject'] : trim( (string) $earlier->email_subject );
 		if ( '' === $subject ) {
+			self::$fallback = 'no_subject';
 			return null;
 		}
+
+		self::$fallback = '';
 
 		$sent_at = (string) ( $earlier->scheduled_at ?: $earlier->updated_at );
 
@@ -490,7 +623,8 @@ class PersonalReply {
 			'subject'     => self::replySubject( $subject ),
 			'in_reply_to' => $stored['id'],
 			'references'  => self::references( $stored['references'], $stored['id'] ),
-			'quote'       => '' === $stored['body'] ? '' : self::quoteHtml( $sent_at, self::fromOf( $earlier->email_headers ), $stored['body'] ),
+			'quote'       => '' === $stored['body'] ? '' : self::quoteHtml( $sent_at, '' !== $stored['from'] ? $stored['from'] : self::fromOf( $earlier->email_headers ), $stored['body'] ),
+			'replied_to'  => (int) $earlier->id,
 		];
 	}
 
@@ -554,15 +688,13 @@ class PersonalReply {
 	}
 
 	/**
-	 * Saves an email's Message-ID, the HTML a reply would quote, and for a reply the references and
-	 * subject it was sent with.
+	 * Saves what a later reply needs about a sent email.
 	 *
-	 * @param int        $email_id   CampaignEmail ID.
-	 * @param string     $message_id Message-ID.
-	 * @param array|null $reply      The reply details, or null.
-	 * @param string     $body       Result of quotable(), or '' when no reply can quote it.
+	 * @param int   $email_id CampaignEmail ID.
+	 * @param array $value    `id`, `references`, `subject`, `from`, `body`, and for a Personal reply
+	 *                        `replied_to` (the earlier email's ID) or `fallback` (why it did not reply).
 	 */
-	private static function store( int $email_id, string $message_id, ?array $reply, string $body ): void {
+	private static function store( int $email_id, array $value ): void {
 		global $wpdb;
 
 		$now = current_time( 'mysql' );
@@ -572,14 +704,7 @@ class PersonalReply {
 				'object_type' => self::META_TYPE,
 				'object_id'   => $email_id,
 				'key'         => self::META_KEY,
-				'value'       => wp_json_encode(
-					[
-						'id'         => $message_id,
-						'references' => (string) ( $reply['references'] ?? '' ),
-						'subject'    => (string) ( $reply['subject'] ?? '' ),
-						'body'       => $body,
-					]
-				),
+				'value'       => wp_json_encode( $value ),
 				'created_at'  => $now,
 				'updated_at'  => $now,
 			]
