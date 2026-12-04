@@ -32,6 +32,11 @@ class FounderSender {
 	private const MAX_NAME_LENGTH = 64;
 
 	/**
+	 * Connector settings swapped while armed. A settings save while armed must keep the stored values.
+	 */
+	private const SWAPPED_KEYS = [ 'from_email', 'force_from_email', 'from_name', 'force_from_name', 'reply_to_email', 'force_reply_to_email' ];
+
+	/**
 	 * Per-request secret that proves a marker came from FluentCRM's sender in this request.
 	 *
 	 * @var string|null
@@ -59,6 +64,8 @@ class FounderSender {
 		// After Gravity SMTP's primary/backup (10) and conditional routing (11) handlers.
 		add_filter( 'gravitysmtp_connector_for_sending', [ self::class, 'routeConnector' ], 99, 2 );
 		add_filter( 'option_gravitysmtp_' . self::connector(), [ self::class, 'filterConnectorSettings' ], 999, 1 );
+		// Gravity SMTP saves a setting by writing back the whole option as read, swapped values included.
+		add_filter( 'pre_update_option_gravitysmtp_' . self::connector(), [ self::class, 'keepStoredSender' ], 999, 1 );
 		// FluentCRM's spelling. A non-empty list turns its From Email box into a dropdown that still accepts typing.
 		add_filter( 'fluent_crm/verfied_email_senders', [ self::class, 'addPickerSenders' ], 20, 1 );
 	}
@@ -228,6 +235,54 @@ class FounderSender {
 		$settings['force_from_name']      = true;
 		$settings['reply_to_email']       = self::$active['reply_to'];
 		$settings['force_reply_to_email'] = true;
+
+		$encoded = wp_json_encode( $settings );
+
+		return false === $encoded ? $value : $encoded;
+	}
+
+	/**
+	 * Puts the stored From, name and Reply-To back into a connector settings write made while armed.
+	 *
+	 * Gravity SMTP's `Opts_Data_Store::save()` reads the option (swapped, while armed) and writes all of it
+	 * back. That happens if an OAuth connector refreshes its token mid-send, or if a settings save runs
+	 * after an attempt that never wrote its status.
+	 *
+	 * @param mixed $value Option value about to be written: a JSON string.
+	 * @return mixed
+	 */
+	public static function keepStoredSender( $value ) {
+		if ( null === self::$active || ! is_string( $value ) ) {
+			return $value;
+		}
+
+		$armed = self::$active;
+
+		try {
+			self::$active = null;
+			$stored_raw   = get_option( 'gravitysmtp_' . self::connector(), '' );
+		} catch ( \Throwable $e ) {
+			error_log( 'FounderSender::keepStoredSender: ' . $e->getMessage() );
+			$stored_raw = '';
+		} finally {
+			self::$active = $armed;
+		}
+
+		$settings = json_decode( $value, true );
+		if ( ! is_array( $settings ) ) {
+			return $value;
+		}
+
+		$stored = is_string( $stored_raw ) ? json_decode( $stored_raw, true ) : null;
+		$stored = is_array( $stored ) ? $stored : [];
+
+		foreach ( self::SWAPPED_KEYS as $key ) {
+			if ( array_key_exists( $key, $stored ) ) {
+				$settings[ $key ] = $stored[ $key ];
+			} else {
+				unset( $settings[ $key ] );
+			}
+		}
 
 		$encoded = wp_json_encode( $settings );
 

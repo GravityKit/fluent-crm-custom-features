@@ -125,6 +125,67 @@ class FounderSenderTest extends TestCase {
 		}
 	}
 
+	/**
+	 * Same shape as Gravity SMTP's Opts_Data_Store::save(): read the option (filtered), change one key, write all of it.
+	 */
+	private function saveOneSetting( string $key, $value ): array {
+		$GLOBALS['test_options']['gravitysmtp_mailgun'] = self::MAILGUN;
+
+		$read         = json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true );
+		$read[ $key ] = $value;
+
+		return json_decode( FounderSender::keepStoredSender( json_encode( $read ) ), true );
+	}
+
+	public function test_register_guards_connector_settings_writes() {
+		FounderSender::register();
+
+		$this->assertArrayHasKey( 'pre_update_option_gravitysmtp_mailgun', $GLOBALS['test_filters'] );
+	}
+
+	public function test_settings_save_while_armed_keeps_stored_sender() {
+		$this->send( $this->founderHeaders() );
+
+		$written = $this->saveOneSetting( 'access_token', 'new-token' );
+		$stored  = json_decode( self::MAILGUN, true );
+
+		$this->assertSame( 'hello@gravitykit.com', $written['from_email'] );
+		$this->assertSame( 'Team GravityKit', $written['from_name'] );
+		$this->assertTrue( $written['force_from_email'] );
+		$this->assertArrayNotHasKey( 'reply_to_email', $written );
+		$this->assertArrayNotHasKey( 'force_reply_to_email', $written );
+		$this->assertSame( 'new-token', $written['access_token'] );
+		$this->assertSame( $stored['api_key'], $written['api_key'] );
+	}
+
+	public function test_settings_save_while_armed_stays_armed() {
+		$this->send( $this->founderHeaders() );
+		$this->saveOneSetting( 'access_token', 'new-token' );
+
+		$this->assertSame( self::FOUNDER, json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true )['from_email'] );
+	}
+
+	public function test_settings_save_while_not_armed_is_untouched() {
+		$value = '{"from_email":"other@gravitykit.com","api_key":"k"}';
+
+		$this->assertSame( $value, FounderSender::keepStoredSender( $value ) );
+	}
+
+	public function test_settings_save_when_reading_stored_option_fails_drops_swapped_values() {
+		$this->send( $this->founderHeaders() );
+		$read = json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true );
+
+		$GLOBALS['test_options_throw'] = true;
+		try {
+			$written = json_decode( FounderSender::keepStoredSender( json_encode( $read ) ), true );
+		} finally {
+			$GLOBALS['test_options_throw'] = false;
+		}
+
+		$this->assertArrayNotHasKey( 'from_email', $written );
+		$this->assertSame( 'mg.gravitykit.com', $written['domain'] );
+	}
+
 	public function test_not_armed_returns_option_byte_for_byte() {
 		$this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
 
