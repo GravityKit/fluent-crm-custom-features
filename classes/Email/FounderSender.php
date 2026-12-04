@@ -114,8 +114,10 @@ class FounderSender {
 	/**
 	 * Sends founder emails through one connector only, with no backup retry.
 	 *
-	 * The SES user on production may only send as hello@, so SES would refuse every founder email.
-	 * `force` is Gravity SMTP's own form (its test-send button uses it); a plain connector name
+	 * SES, the default: it signs as gravitykit.com and adds no `Sender:` header. Mailgun adds
+	 * `Sender: <user>=gravitykit.com@mg.gravitykit.com`, which Outlook shows as "on behalf of".
+	 * The SES user on production may send as hello@ and zack@ only, so a new founder address also
+	 * needs adding to its IAM policy, or SES refuses its emails. `force` is Gravity SMTP's own form (its test-send button uses it); a plain connector name
 	 * would retry the same connector after a failure instead of stopping.
 	 *
 	 * @param string|bool|array $current Connector chosen so far.
@@ -340,9 +342,9 @@ class FounderSender {
 	 * The Gravity SMTP connector founder emails are sent through.
 	 */
 	public static function connector(): string {
-		$connector = apply_filters( 'customcrm/founder_sender/connector', 'mailgun' );
+		$connector = apply_filters( 'customcrm/founder_sender/connector', 'amazon' );
 
-		return is_string( $connector ) && '' !== $connector ? $connector : 'mailgun';
+		return is_string( $connector ) && '' !== $connector ? $connector : 'amazon';
 	}
 
 	/**
