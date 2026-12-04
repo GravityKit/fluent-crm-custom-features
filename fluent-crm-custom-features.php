@@ -222,6 +222,10 @@ add_action(
 		if ( defined( 'FLUENTCRM' ) && apply_filters( 'customcrm/founder_sender/enabled', true ) ) {
 			\CustomCRM\Email\FounderSender::register();
 		}
+
+		if ( defined( 'FLUENTCRM' ) && apply_filters( 'customcrm/personal_template/enabled', true ) ) {
+			\CustomCRM\Email\PersonalTemplate::register();
+		}
 	},
 	20
 );
