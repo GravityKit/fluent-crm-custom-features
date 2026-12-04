@@ -217,6 +217,11 @@ add_action(
 		if ( defined( 'FLUENTCRM' ) && apply_filters( 'customcrm/email_gate/enabled', true ) ) {
 			\CustomCRM\Email\CollisionGate::register();
 		}
+
+		// Does nothing until the option customcrm_founder_senders lists a sender.
+		if ( defined( 'FLUENTCRM' ) && apply_filters( 'customcrm/founder_sender/enabled', true ) ) {
+			\CustomCRM\Email\FounderSender::register();
+		}
 	},
 	20
 );
