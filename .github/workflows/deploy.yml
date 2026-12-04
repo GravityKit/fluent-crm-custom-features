@@ -46,14 +46,14 @@ jobs:
         run: |
           set -euo pipefail
           fail=0
-          # Every `new \CustomCRM\Foo\Bar(` must map to classes/Foo/Bar.php.
+          # Every `new \CustomCRM\Foo\Bar(` and `\CustomCRM\Foo\Bar::` must map to classes/Foo/Bar.php.
           while IFS= read -r class; do
             path="classes/$(printf '%s' "$class" | sed 's|^\\CustomCRM\\||; s|\\|/|g').php"
             if [ ! -f "$path" ]; then
-              echo "::error::bootstrap instantiates $class but $path is missing from this branch"
+              echo "::error::bootstrap uses $class but $path is missing from this branch"
               fail=1
             fi
-          done < <(grep -oE 'new \\CustomCRM\\[A-Za-z0-9_\\]+' fluent-crm-custom-features.php | sed 's/^new //' | sort -u)
+          done < <(grep -oE '(new |[^A-Za-z0-9_])\\CustomCRM\\[A-Za-z0-9_\\]+' fluent-crm-custom-features.php | sed -E 's/^(new |.)//; s/\\$//' | sort -u)
           # Every email's parity rules come from this file; without it they all silently drop.
           if [ ! -s assets/email-base.css ]; then
             echo "::error::assets/email-base.css is missing or empty"
