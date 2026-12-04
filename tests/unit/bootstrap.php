@@ -62,6 +62,20 @@ function esc_url_raw( $url ) {
 
 $GLOBALS['test_options'] = [];
 $GLOBALS['test_apply_filters'] = [];
+$GLOBALS['test_transients'] = [];
+
+if ( ! defined( 'DAY_IN_SECONDS' ) ) {
+	define( 'DAY_IN_SECONDS', 86400 );
+}
+
+function get_transient( $name ) {
+	return $GLOBALS['test_transients'][ $name ] ?? false;
+}
+
+function set_transient( $name, $value, $expiration = 0 ) {
+	$GLOBALS['test_transients'][ $name ] = $value;
+	return true;
+}
 
 function get_option( $name, $default = false ) {
 	if ( isset( $GLOBALS['test_options_throw'] ) && $GLOBALS['test_options_throw'] ) {

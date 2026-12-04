@@ -95,6 +95,9 @@ add_action(
 			$edd_rules->register();
 		}
 
+		// Advanced Filter: contacts who clicked an email link containing given words.
+		( new \CustomCRM\LinkClickRules() )->register();
+
 		( new \CustomCRM\Actions\RandomWaitTimeAction() )->register();
 
 		// Remove the default update contact property action (broken).
