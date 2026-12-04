@@ -13,7 +13,7 @@ class FounderSenderTest extends TestCase {
 
 	private const FOUNDER_FROM = 'From: Pat Founder <founder@gravitykit.com>';
 
-	private const MAILGUN = '{"is_primary":true,"api_key":"","from_email":"hello@gravitykit.com","force_from_email":true,"from_name":"Team GravityKit","force_from_name":true,"region":"us","domain":"mg.gravitykit.com","use_return_path":true}';
+	private const SETTINGS = '{"is_primary":true,"api_key":"","from_email":"hello@gravitykit.com","force_from_email":true,"from_name":"Team GravityKit","force_from_name":true,"region":"us","domain":"mg.gravitykit.com","use_return_path":true}';
 
 	protected function setUp(): void {
 		FounderSender::reset();
@@ -80,7 +80,7 @@ class FounderSenderTest extends TestCase {
 		$headers = $this->founderHeaders();
 		$this->assertCount( 0, $this->markerLines( $headers ) );
 		$this->send( $headers );
-		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
+		$this->assertSame( self::SETTINGS, FounderSender::filterConnectorSettings( self::SETTINGS ) );
 	}
 
 	public function test_register_adds_no_hooks_with_empty_allowlist() {
@@ -94,8 +94,8 @@ class FounderSenderTest extends TestCase {
 	public function test_register_hooks_the_founder_connector_only() {
 		FounderSender::register();
 
-		$this->assertArrayHasKey( 'option_gravitysmtp_mailgun', $GLOBALS['test_filters'] );
-		$this->assertArrayNotHasKey( 'option_gravitysmtp_amazon', $GLOBALS['test_filters'] );
+		$this->assertArrayHasKey( 'option_gravitysmtp_amazon', $GLOBALS['test_filters'] );
+		$this->assertArrayNotHasKey( 'option_gravitysmtp_mailgun', $GLOBALS['test_filters'] );
 		$this->assertArrayHasKey( 'gravitysmtp_connector_for_sending', $GLOBALS['test_filters'] );
 		$this->assertArrayHasKey( 'fluent_crm/email_headers', $GLOBALS['test_filters'] );
 	}
@@ -111,8 +111,8 @@ class FounderSenderTest extends TestCase {
 	public function test_armed_swaps_six_keys_and_keeps_the_rest() {
 		$this->send( $this->founderHeaders() );
 
-		$out = json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true );
-		$in  = json_decode( self::MAILGUN, true );
+		$out = json_decode( FounderSender::filterConnectorSettings( self::SETTINGS ), true );
+		$in  = json_decode( self::SETTINGS, true );
 
 		$this->assertSame( self::FOUNDER, $out['from_email'] );
 		$this->assertTrue( $out['force_from_email'] );
@@ -129,9 +129,9 @@ class FounderSenderTest extends TestCase {
 	 * Same shape as Gravity SMTP's Opts_Data_Store::save(): read the option (filtered), change one key, write all of it.
 	 */
 	private function saveOneSetting( string $key, $value ): array {
-		$GLOBALS['test_options']['gravitysmtp_mailgun'] = self::MAILGUN;
+		$GLOBALS['test_options']['gravitysmtp_amazon'] = self::SETTINGS;
 
-		$read         = json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true );
+		$read         = json_decode( FounderSender::filterConnectorSettings( self::SETTINGS ), true );
 		$read[ $key ] = $value;
 
 		return json_decode( FounderSender::keepStoredSender( json_encode( $read ) ), true );
@@ -140,14 +140,14 @@ class FounderSenderTest extends TestCase {
 	public function test_register_guards_connector_settings_writes() {
 		FounderSender::register();
 
-		$this->assertArrayHasKey( 'pre_update_option_gravitysmtp_mailgun', $GLOBALS['test_filters'] );
+		$this->assertArrayHasKey( 'pre_update_option_gravitysmtp_amazon', $GLOBALS['test_filters'] );
 	}
 
 	public function test_settings_save_while_armed_keeps_stored_sender() {
 		$this->send( $this->founderHeaders() );
 
 		$written = $this->saveOneSetting( 'access_token', 'new-token' );
-		$stored  = json_decode( self::MAILGUN, true );
+		$stored  = json_decode( self::SETTINGS, true );
 
 		$this->assertSame( 'hello@gravitykit.com', $written['from_email'] );
 		$this->assertSame( 'Team GravityKit', $written['from_name'] );
@@ -162,7 +162,7 @@ class FounderSenderTest extends TestCase {
 		$this->send( $this->founderHeaders() );
 		$this->saveOneSetting( 'access_token', 'new-token' );
 
-		$this->assertSame( self::FOUNDER, json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true )['from_email'] );
+		$this->assertSame( self::FOUNDER, json_decode( FounderSender::filterConnectorSettings( self::SETTINGS ), true )['from_email'] );
 	}
 
 	public function test_settings_save_while_not_armed_is_untouched() {
@@ -173,7 +173,7 @@ class FounderSenderTest extends TestCase {
 
 	public function test_settings_save_when_reading_stored_option_fails_drops_swapped_values() {
 		$this->send( $this->founderHeaders() );
-		$read = json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true );
+		$read = json_decode( FounderSender::filterConnectorSettings( self::SETTINGS ), true );
 
 		$GLOBALS['test_options_throw'] = true;
 		try {
@@ -189,7 +189,7 @@ class FounderSenderTest extends TestCase {
 	public function test_not_armed_returns_option_byte_for_byte() {
 		$this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
 
-		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
+		$this->assertSame( self::SETTINGS, FounderSender::filterConnectorSettings( self::SETTINGS ) );
 	}
 
 	/**
@@ -247,7 +247,7 @@ class FounderSenderTest extends TestCase {
 		$this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
 
 		$this->assertNull( FounderSender::active() );
-		$this->assertSame( self::MAILGUN, FounderSender::filterConnectorSettings( self::MAILGUN ) );
+		$this->assertSame( self::SETTINGS, FounderSender::filterConnectorSettings( self::SETTINGS ) );
 	}
 
 	public function test_message_without_headers_disarms() {
@@ -400,13 +400,13 @@ class FounderSenderTest extends TestCase {
 		$this->assertNull( FounderSender::active() );
 
 		$this->send( $headers );
-		$this->assertSame( self::FOUNDER, json_decode( FounderSender::filterConnectorSettings( self::MAILGUN ), true )['from_email'] );
+		$this->assertSame( self::FOUNDER, json_decode( FounderSender::filterConnectorSettings( self::SETTINGS ), true )['from_email'] );
 	}
 
-	public function test_founder_email_is_forced_to_mailgun() {
-		$route = FounderSender::routeConnector( 'amazon', [ 'headers' => $this->founderHeaders() ] );
+	public function test_founder_email_is_forced_to_ses_without_backup() {
+		$route = FounderSender::routeConnector( 'mailgun', [ 'headers' => $this->founderHeaders() ] );
 
-		$this->assertSame( [ 'force' => true, 'connector' => 'mailgun' ], $route );
+		$this->assertSame( [ 'force' => true, 'connector' => 'amazon' ], $route );
 	}
 
 	public function test_other_emails_keep_their_connector() {
@@ -421,12 +421,12 @@ class FounderSenderTest extends TestCase {
 
 	public function test_connector_can_be_changed_by_filter() {
 		$GLOBALS['test_apply_filters']['customcrm/founder_sender/connector'] = [ function () {
-			return 'amazon';
+			return 'mailgun';
 		} ];
 
 		$route = FounderSender::routeConnector( false, [ 'headers' => $this->founderHeaders() ] );
 
-		$this->assertSame( 'amazon', $route['connector'] );
+		$this->assertSame( 'mailgun', $route['connector'] );
 	}
 
 	public function test_non_string_or_broken_option_is_returned_unchanged() {
