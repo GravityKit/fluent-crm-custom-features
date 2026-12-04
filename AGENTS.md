@@ -144,6 +144,15 @@ Lets a FluentCRM email send From a founder address instead of hello@, for person
 - **After a Gravity SMTP update,** re-check: `Connector_Base::get_from()` still reads the forced From from settings, `Opts_Data_Store::get_opts()` still calls `get_option( 'gravitysmtp_<name>' )`, `Mail_Handler::mail()` and `Connector_Base::init()` still pass the original headers through the `wp_mail` filter, `Event_Model::update()` still fires `gravitysmtp_after_mail_updated`, and `Mail_Handler::mail()` still honors `[ 'force' => true, 'connector' => … ]` from `gravitysmtp_connector_for_sending`. A `GRAVITYSMTP_<CONNECTOR>_FROM_EMAIL` constant would override all of this.
 - Unit tests: `tests/unit/FounderSenderTest.php`.
 
+## Personal email template (`classes/Email/PersonalTemplate.php`)
+
+Three kinds of FluentCRM email: **marketing** (any stock template), **transactional** (FluentCRM's "Mark This as a Transactional Email": no footer, no `List-Unsubscribe` header), and **personal**, the "Personal" template this plugin adds to the template picker (the second icon tab in the editor's Email-Body sidebar).
+
+- A Personal email is sent as the body and the preheader only: no template styling, no footer or "view in browser" link, no `List-Unsubscribe` header (`fluent_crm/enable_unsub_header`), and no open pixel or click-tracking redirects. Tracking is turned off in `fluentcrm_email_body_text`, which FluentCRM runs before it adds click tracking and the pixel; the template's own render hook runs too late for that.
+- It has no unsubscribe link at all, so it is for personal check-ins (founder emails), not promotions.
+- **The editor preview still draws FluentCRM's footer.** The block editor builds that preview from its own footer settings, not the template; the sent email has none. Check a real send (Mailpit locally) rather than the preview.
+- Template ID `gk_personal`. Filter `customcrm/personal_template/enabled` turns it off; with no render callback, FluentCRM's template filter returns the bare body, so emails already saved with it would go out unstyled but with tracking and the unsubscribe header back on.
+
 ## Copy rules (Zack)
 
 - **Ask, don't order.** When the email asks the reader to do something for us, say please: "If someone else approves purchases, please forward them this email." Offers of help stay as written ("just reply and we'll sort it out").
