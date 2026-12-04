@@ -14,18 +14,24 @@ class PersonalTemplate {
 	public const ID = 'gk_personal';
 
 	/**
+	 * Same email, sent as a reply to the contact's last email from the same automation. See PersonalReply.
+	 */
+	public const REPLY_ID = 'gk_personal_reply';
+
+	/**
 	 * Adds the hooks.
 	 */
 	public static function register(): void {
 		add_filter( 'fluent_crm/email_design_templates', [ self::class, 'addTemplate' ], 20, 1 );
 		add_filter( 'fluent_crm/email-design-template-' . self::ID, [ self::class, 'render' ], 10, 3 );
+		add_filter( 'fluent_crm/email-design-template-' . self::REPLY_ID, [ self::class, 'render' ], 10, 3 );
 		// Runs before FluentCRM adds click tracking and the open pixel (CampaignEmail::getEmailBody()).
 		add_filter( 'fluentcrm_email_body_text', [ self::class, 'disableTracking' ], 999, 3 );
 		add_filter( 'fluent_crm/enable_unsub_header', [ self::class, 'disableUnsubscribeHeader' ], 20, 4 );
 	}
 
 	/**
-	 * Adds "Personal" to FluentCRM's template picker.
+	 * Adds "Personal" and "Personal reply" to FluentCRM's template picker.
 	 *
 	 * @param mixed $templates Templates keyed by ID.
 	 * @return mixed
@@ -35,12 +41,22 @@ class PersonalTemplate {
 			return $templates;
 		}
 
+		// The editor's style panel expects a config; "Plain Left" is the closest look.
+		$config = $templates['classic']['config'] ?? [];
+
 		$templates[ self::ID ] = [
 			'id'            => self::ID,
 			'label'         => __( 'Personal', 'fluent-crm-custom-features' ),
-			'image'         => self::image(),
-			// The editor's style panel expects a config; "Plain Left" is the closest look.
-			'config'        => $templates['classic']['config'] ?? [],
+			'image'         => self::image( false ),
+			'config'        => $config,
+			'use_gutenberg' => true,
+		];
+
+		$templates[ self::REPLY_ID ] = [
+			'id'            => self::REPLY_ID,
+			'label'         => __( 'Personal reply', 'fluent-crm-custom-features' ),
+			'image'         => self::image( true ),
+			'config'        => $config,
 			'use_gutenberg' => true,
 		];
 
@@ -174,7 +190,7 @@ class PersonalTemplate {
 	}
 
 	/**
-	 * The email's campaign when it uses this template, else null.
+	 * The email's campaign when it uses either Personal template, else null.
 	 *
 	 * @param mixed $emailModel A CampaignEmail.
 	 * @return object|null
@@ -185,21 +201,42 @@ class PersonalTemplate {
 			return null;
 		}
 
-		$uses_template = self::ID === ( $campaign->design_template ?? '' );
+		$uses_template = self::isPersonal( $campaign->design_template ?? '' );
 
 		return $uses_template ? $campaign : null;
 	}
 
 	/**
-	 * Picker thumbnail: a few lines of left-aligned text, like a typed email.
+	 * Whether a design template ID is one of the Personal templates.
+	 *
+	 * @param mixed $template Design template ID.
 	 */
-	private static function image(): string {
-		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><rect width="120" height="90" fill="#fff"/>'
-			. '<rect x="12" y="14" width="40" height="5" rx="2" fill="#9ca3af"/>'
-			. '<rect x="12" y="28" width="96" height="4" rx="2" fill="#d1d5db"/>'
-			. '<rect x="12" y="38" width="88" height="4" rx="2" fill="#d1d5db"/>'
-			. '<rect x="12" y="48" width="70" height="4" rx="2" fill="#d1d5db"/>'
-			. '<rect x="12" y="66" width="24" height="5" rx="2" fill="#9ca3af"/></svg>';
+	public static function isPersonal( $template ): bool {
+		return in_array( $template, [ self::ID, self::REPLY_ID ], true );
+	}
+
+	/**
+	 * Picker thumbnail: a few lines of left-aligned text, like a typed email. The reply version
+	 * has a quoted block under it.
+	 *
+	 * @param bool $reply Whether to draw the quoted block.
+	 */
+	private static function image( bool $reply ): string {
+		$lines = $reply
+			? '<rect x="12" y="12" width="40" height="5" rx="2" fill="#9ca3af"/>'
+				. '<rect x="12" y="24" width="96" height="4" rx="2" fill="#d1d5db"/>'
+				. '<rect x="12" y="34" width="70" height="4" rx="2" fill="#d1d5db"/>'
+				. '<rect x="12" y="50" width="2" height="28" fill="#d1d5db"/>'
+				. '<rect x="20" y="52" width="80" height="4" rx="2" fill="#e5e7eb"/>'
+				. '<rect x="20" y="62" width="72" height="4" rx="2" fill="#e5e7eb"/>'
+				. '<rect x="20" y="72" width="56" height="4" rx="2" fill="#e5e7eb"/>'
+			: '<rect x="12" y="14" width="40" height="5" rx="2" fill="#9ca3af"/>'
+				. '<rect x="12" y="28" width="96" height="4" rx="2" fill="#d1d5db"/>'
+				. '<rect x="12" y="38" width="88" height="4" rx="2" fill="#d1d5db"/>'
+				. '<rect x="12" y="48" width="70" height="4" rx="2" fill="#d1d5db"/>'
+				. '<rect x="12" y="66" width="24" height="5" rx="2" fill="#9ca3af"/>';
+
+		$svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 90"><rect width="120" height="90" fill="#fff"/>' . $lines . '</svg>';
 
 		return 'data:image/svg+xml;base64,' . base64_encode( $svg );
 	}

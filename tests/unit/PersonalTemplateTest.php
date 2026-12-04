@@ -52,7 +52,7 @@ class PersonalTemplateTest extends TestCase {
 			'classic' => [ 'id' => 'classic', 'config' => [ 'body_bg_color' => '#fff' ] ],
 		] );
 
-		$this->assertSame( [ 'simple', 'classic', 'gk_personal' ], array_keys( $templates ) );
+		$this->assertSame( [ 'simple', 'classic', 'gk_personal', 'gk_personal_reply' ], array_keys( $templates ) );
 		$this->assertSame( 'Personal', $templates['gk_personal']['label'] );
 		$this->assertTrue( $templates['gk_personal']['use_gutenberg'] );
 		$this->assertSame( [ 'body_bg_color' => '#fff' ], $templates['gk_personal']['config'] );

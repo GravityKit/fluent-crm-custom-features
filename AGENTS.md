@@ -153,6 +153,17 @@ Three kinds of FluentCRM email: **marketing** (any stock template), **transactio
 - **The editor preview still draws FluentCRM's footer.** The block editor builds that preview from its own footer settings, not the template; the sent email has none. Check a real send (Mailpit locally) rather than the preview.
 - Template ID `gk_personal`. Filter `customcrm/personal_template/enabled` turns it off; with no render callback, FluentCRM's template filter returns the bare body, so emails already saved with it would go out unstyled but with tracking and the unsubscribe header back on.
 
+## Personal reply template (`classes/Email/PersonalReply.php`)
+
+"Personal reply" (`gk_personal_reply`) sits next to "Personal" in the picker and sends the same way, plus: in an automation, it replies to the contact's last sent email from earlier in that same automation. The subject becomes "Re: <that email's subject>", `In-Reply-To` and `References` point at it, and its body is quoted underneath in Gmail's format, so mail apps show one conversation. Nothing is picked per email; the earlier email is found from the automation.
+
+- **Falls back to a plain Personal email** (its own subject, no quote) when there is no earlier sent email in the automation, the earlier one has no stored Message-ID, or the email is not in an automation (a broadcast). Give every reply email a subject that works on its own.
+- **The Message-ID comes from the provider, not WordPress.** SES and Mailgun replace the one PHPMailer writes. After every automation email, `http_api_debug` reads it from the SES `SendRawEmail` response (`<MessageId>` + `@<region>.amazonses.com`, `@email.amazonses.com` in us-east-1) or Mailgun's JSON `id`, and stores it in `fc_meta` (`object_type` `gk_campaign_email`, `object_id` the `fc_campaign_emails` ID, `key` `message_id`) with the references and subject a reply was sent with. Emails sent before this shipped have no row, so a reply to one falls back.
+- **SES needs PHPMailer in `smtp` mode for a reply.** Gravity SMTP's SES connector builds the email with the shared PHPMailer, which in `mail` mode encodes any header over 47 characters; an encoded `In-Reply-To` threads nothing. On `gravitysmtp_after_connector_init` (priority 20, after the gravitykit mu-plugin's own switch for `List-Unsubscribe`) a reply sets `Mailer = smtp`, and the log's status update puts `mail` back. `smtp` opens no connection here: SES sends the built message.
+- **Gravity SMTP drops a custom header whose value repeats another's** (`array_unique` in `get_filtered_message_headers()`), and on a first reply `References` equals `In-Reply-To`. `gravitysmtp_email_attribute_headers` moves `References` to a string key with a leading space, which Gravity SMTP trims when it writes the header.
+- Gravity SMTP 2.3.3 runs the `wp_mail` filter twice per email (the handler's result is thrown away; the connector's `init()` keeps its own), so `applyReply()` gives the same result twice.
+- Test locally without AWS: `pre_http_request` on `email.<region>.amazonaws.com` can save `RawMessage.Data` (the exact MIME SES would get), deliver it to Mailpit and return a `<MessageId>`; fire `http_api_debug` by hand, since `pre_http_request` skips it.
+
 ## Copy rules (Zack)
 
 - **Ask, don't order.** When the email asks the reader to do something for us, say please: "If someone else approves purchases, please forward them this email." Offers of help stay as written ("just reply and we'll sort it out").

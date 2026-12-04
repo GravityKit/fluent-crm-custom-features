@@ -166,6 +166,22 @@ function edd_get_customer_by( $field, $value ) {
 	return $id ? (object) [ 'id' => $id ] : false;
 }
 
+function maybe_unserialize( $data ) {
+	if ( is_string( $data ) ) {
+		$value = @unserialize( $data );
+		return false === $value && 'b:0;' !== $data ? $data : $value;
+	}
+	return $data;
+}
+
+function wp_timezone() {
+	return new DateTimeZone( 'America/New_York' );
+}
+
+function current_time( $type ) {
+	return '2026-12-04 10:00:00';
+}
+
 // The merge tag logs errors it swallows; keep them out of the test output.
 ini_set( 'error_log', sys_get_temp_dir() . '/fccf-unit-error.log' );
 

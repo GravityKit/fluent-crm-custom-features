@@ -225,6 +225,7 @@ add_action(
 
 		if ( defined( 'FLUENTCRM' ) && apply_filters( 'customcrm/personal_template/enabled', true ) ) {
 			\CustomCRM\Email\PersonalTemplate::register();
+			\CustomCRM\Email\PersonalReply::register();
 		}
 	},
 	20
