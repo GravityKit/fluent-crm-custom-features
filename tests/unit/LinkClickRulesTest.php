@@ -18,7 +18,8 @@ class LinkClickRulesTest extends TestCase {
 	private $previous_wpdb;
 
 	protected function setUp(): void {
-		$this->previous_wpdb = $GLOBALS['wpdb'] ?? null;
+		$this->previous_wpdb        = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['test_transients'] = [];
 	}
 
 	protected function tearDown(): void {
@@ -102,12 +103,68 @@ class LinkClickRulesTest extends TestCase {
 		$this->assertSame( [], $never->calls );
 	}
 
+	public function test_link_matches_are_kept_and_only_new_links_are_scanned(): void {
+		$db              = new FakeClicksDb( [], [], [ 7, 4999 ] );
+		$db->newest_id   = 5000;
+		$GLOBALS['wpdb'] = $db;
+
+		$this->assertSame( [ 7, 4999 ], $this->matchingUrlIds( [ 'kept-test' ] ) );
+		$this->assertStringContainsString( 'id > 0 AND id <= 5000', $db->url_sql[0] );
+
+		// No links added: nothing is scanned.
+		$this->assertSame( [ 7, 4999 ], $this->matchingUrlIds( [ 'kept-test' ] ) );
+		$this->assertCount( 1, $db->url_sql );
+
+		// Links added: only the new ones, plus the overlap, are scanned.
+		$db->newest_id = 5200;
+		$db->url_ids   = [ 4999, 5150 ];
+		$this->assertSame( [ 7, 4999, 5150 ], $this->matchingUrlIds( [ 'kept-test' ] ) );
+		$this->assertStringContainsString( 'id > 4000 AND id <= 5200', $db->url_sql[1] );
+
+		// Table emptied and its IDs restarted: everything is scanned again.
+		$db->newest_id = 30;
+		$db->url_ids   = [ 3 ];
+		$this->assertSame( [ 3 ], $this->matchingUrlIds( [ 'kept-test' ] ) );
+		$this->assertStringContainsString( 'id > 0 AND id <= 30', $db->url_sql[2] );
+	}
+
+	public function test_a_failed_link_scan_is_not_saved(): void {
+		$db              = new FakeClicksDb( [], [], [ 7 ] );
+		$db->newest_id   = 100;
+		$GLOBALS['wpdb'] = $db;
+		$this->matchingUrlIds( [ 'failed-test' ] );
+
+		$db->newest_id = 200;
+		$db->url_ids   = [];
+		$db->fail_scan = true;
+		$this->assertSame( [ 7 ], $this->matchingUrlIds( [ 'failed-test' ] ) );
+
+		// The next lookup still scans the links the failed one missed.
+		$db->fail_scan = false;
+		$db->url_ids   = [ 7, 150 ];
+		$this->assertSame( [ 7, 150 ], $this->matchingUrlIds( [ 'failed-test' ] ) );
+		$this->assertCount( 3, $db->url_sql );
+	}
+
 	public function test_other_properties_are_left_alone(): void {
 		$query = new FakeContactsQuery();
 
 		( new LinkClickRules() )->applyFilters( $query, [ [ 'property' => 'something_else', 'operator' => 'clicked', 'value' => 'x' ] ] );
 
 		$this->assertSame( [], $query->calls );
+	}
+
+	/**
+	 * The link lookup on its own; clickerIds() keeps a per-request result that would hide repeat calls.
+	 *
+	 * @param string[] $words Match words.
+	 *
+	 * @return int[]
+	 */
+	private function matchingUrlIds( array $words ): array {
+		$method = new \ReflectionMethod( LinkClickRules::class, 'matchingUrlIds' );
+		$method->setAccessible( true );
+		return $method->invoke( null, $words );
 	}
 
 	/**
@@ -164,8 +221,20 @@ class FakeClicksDb {
 	/** @var array<int,array<string,int>> */
 	private $scanner_rows;
 
-	/** @var int[] */
-	private $url_ids;
+	/** @var int[] Matching link IDs the next scan returns. */
+	public $url_ids;
+
+	/** @var int Highest stored link ID. */
+	public $newest_id = 1;
+
+	/** @var string[] Every link scan, in order. */
+	public $url_sql = [];
+
+	/** @var bool Whether the next link scan fails. */
+	public $fail_scan = false;
+
+	/** @var string */
+	public $last_error = '';
 
 	/**
 	 * @param array<int,int[]> $pairs        [ subscriber_id, campaign_id ] that clicked a matching link.
@@ -199,8 +268,15 @@ class FakeClicksDb {
 		return vsprintf( str_replace( '%s', "'%s'", $query ), $args );
 	}
 
+	public function get_var( $sql ) {
+		$this->last_error = '';
+		return $this->newest_id;
+	}
+
 	public function get_col( $sql ) {
-		return $this->url_ids;
+		$this->url_sql[]  = $sql;
+		$this->last_error = $this->fail_scan ? 'scan failed' : '';
+		return $this->fail_scan ? [] : $this->url_ids;
 	}
 
 	public function get_results( $sql ) {

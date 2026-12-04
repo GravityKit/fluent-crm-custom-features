@@ -42,6 +42,12 @@ class LinkClickRules {
 	/** Most words one condition takes, so a pasted list can't build an unbounded query. */
 	const MAX_WORDS = 50;
 
+	/** Transient prefix for the stored links that match a word list. */
+	const URL_CACHE_PREFIX = 'customcrm_link_click_urls_';
+
+	/** Stored links checked again on every lookup, in case a lower ID was saved after a higher one. */
+	const URL_RESCAN_OVERLAP = 1000;
+
 	/**
 	 * Register hooks.
 	 *
@@ -175,16 +181,9 @@ class LinkClickRules {
 		global $wpdb;
 
 		$metrics = $wpdb->prefix . 'fc_campaign_url_metrics';
-		$urls    = $wpdb->prefix . 'fc_url_stores';
-
-		$likes = [];
-		foreach ( $words as $word ) {
-			$likes[] = $wpdb->prepare( 'LOWER(url) LIKE %s', '%' . $wpdb->esc_like( $word ) . '%' );
-		}
 
 		// Matching links first, so the click lookup can use the url_id index.
-		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- each LIKE is prepared above.
-		$url_ids = array_map( 'intval', $wpdb->get_col( "SELECT id FROM `{$urls}` WHERE " . implode( ' OR ', $likes ) ) );
+		$url_ids = self::matchingUrlIds( $words );
 
 		if ( ! $url_ids ) {
 			return [];
@@ -237,5 +236,69 @@ class LinkClickRules {
 		}
 
 		return array_keys( $people );
+	}
+
+	/**
+	 * IDs of stored links whose address contains one of the words.
+	 *
+	 * Scanning every stored link takes seconds, and FluentCRM only ever adds links, so matches are
+	 * kept between requests and a lookup scans only links added since. A failed query is never saved.
+	 *
+	 * @param string[] $words Lowercase match words.
+	 *
+	 * @return int[]
+	 */
+	private static function matchingUrlIds( array $words ) {
+		global $wpdb;
+
+		$urls      = $wpdb->prefix . 'fc_url_stores';
+		$cache_key = self::URL_CACHE_PREFIX . md5( wp_json_encode( $words ) );
+		$saved     = get_transient( $cache_key );
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name only.
+		$newest_id = (int) $wpdb->get_var( "SELECT MAX(id) FROM `{$urls}`" );
+
+		if ( '' !== $wpdb->last_error ) {
+			return [];
+		}
+
+		// FluentCRM's "delete all data" tools empty the table, which starts its IDs again from 1.
+		$is_current = is_array( $saved ) && isset( $saved['max_id'], $saved['ids'] ) && $saved['max_id'] <= $newest_id;
+
+		if ( ! $is_current ) {
+			$saved = [
+				'max_id' => 0,
+				'ids'    => [],
+			];
+		} elseif ( $saved['max_id'] === $newest_id ) {
+			return $saved['ids'];
+		}
+
+		$likes = [];
+		foreach ( $words as $word ) {
+			$likes[] = $wpdb->prepare( 'LOWER(url) LIKE %s', '%' . $wpdb->esc_like( $word ) . '%' );
+		}
+
+		$from_id = max( 0, $saved['max_id'] - self::URL_RESCAN_OVERLAP );
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- integer bounds and prepared LIKEs.
+		$found = $wpdb->get_col( "SELECT id FROM `{$urls}` WHERE id > {$from_id} AND id <= {$newest_id} AND (" . implode( ' OR ', $likes ) . ')' );
+
+		if ( '' !== $wpdb->last_error ) {
+			return $saved['ids'];
+		}
+
+		$ids = array_values( array_unique( array_merge( $saved['ids'], array_map( 'intval', $found ) ) ) );
+
+		set_transient(
+			$cache_key,
+			[
+				'max_id' => $newest_id,
+				'ids'    => $ids,
+			],
+			30 * DAY_IN_SECONDS
+		);
+
+		return $ids;
 	}
 }
