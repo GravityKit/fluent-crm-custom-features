@@ -1,6 +1,24 @@
 <?php
 
+namespace FluentCrm\App\Models {
+	if ( ! class_exists( UrlStores::class ) ) {
+		/**
+		 * Stand-in for FluentCRM's link table: short code => stored row.
+		 */
+		class UrlStores {
+			public static $rows = [];
+
+			public static function getRowByShort( $short ) {
+				return self::$rows[ $short ] ?? null;
+			}
+		}
+	}
+}
+
+namespace {
+
 use CustomCRM\Email\PersonalTemplate;
+use FluentCrm\App\Models\UrlStores;
 use PHPUnit\Framework\TestCase;
 
 class PersonalTemplateTest extends TestCase {
@@ -99,4 +117,46 @@ class PersonalTemplateTest extends TestCase {
 	public function test_other_templates_keep_the_unsubscribe_header() {
 		$this->assertTrue( PersonalTemplate::disableUnsubscribeHeader( true, [], null, $this->email( 'simple' ) ) );
 	}
+
+	public function test_render_turns_off_open_tracking_on_the_campaign() {
+		$campaign           = new stdClass();
+		$campaign->settings = [ 'open_tracker' => 'yes' ];
+
+		PersonalTemplate::render( '', [ 'email_body' => '<p>x</p>' ], $campaign );
+
+		$this->assertSame( 'no', $campaign->settings['open_tracker'] );
+		$this->assertSame( 'no', $campaign->settings['click_tracker'] );
+	}
+
+	public function test_render_restores_links_tracked_when_an_automation_queued_the_email() {
+		UrlStores::$rows = [ 'aB3xYz' => (object) [ 'url' => 'https://www.gravitykit.com/docs/' ] ];
+
+		$html = PersonalTemplate::render( '', [ 'email_body' => '<p><a href="https://www.gravitykit.com?ns_url=aB3xYz&mid=1140857&fch=832dd570">Docs</a></p>' ] );
+
+		$this->assertStringContainsString( 'href="https://www.gravitykit.com/docs/"', $html );
+		$this->assertStringNotContainsString( 'ns_url', $html );
+	}
+
+	public function test_tracked_link_written_with_encoded_ampersands_is_restored() {
+		UrlStores::$rows = [ 'aB3xYz' => (object) [ 'url' => 'https://example.com/a?b=1' ] ];
+
+		$html = PersonalTemplate::restoreTrackedLinks( "<a href='https://www.gravitykit.com/?ns_url=aB3xYz&amp;mid=5'>x</a>" );
+
+		$this->assertSame( "<a href='https://example.com/a?b=1'>x</a>", $html );
+	}
+
+	public function test_unknown_short_code_and_smart_links_stay_tracked() {
+		UrlStores::$rows = [ 'smart1' => (object) [ 'url' => 'https://www.gravitykit.com/?fluentcrm=1&route=smart_url&slug=x' ] ];
+		$html            = '<a href="https://www.gravitykit.com?ns_url=nope99&mid=1">a</a> <a href="https://www.gravitykit.com?ns_url=smart1&mid=1">b</a>';
+
+		$this->assertSame( $html, PersonalTemplate::restoreTrackedLinks( $html ) );
+	}
+
+	public function test_body_without_tracked_links_is_unchanged() {
+		$html = '<p><a href="https://www.gravitykit.com/docs/">Docs</a></p>';
+
+		$this->assertSame( $html, PersonalTemplate::restoreTrackedLinks( $html ) );
+	}
+}
+
 }
