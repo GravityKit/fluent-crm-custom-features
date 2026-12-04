@@ -52,11 +52,16 @@ class PersonalTemplate {
 	 *
 	 * @param string $emailBody    Body before the template.
 	 * @param array  $templateData `email_body` (parsed blocks) and `preHeader`.
-	 * @param mixed  $campaign     The campaign being sent.
+	 * @param mixed  $campaign     The campaign being sent; its open tracking is turned off.
 	 * @return string
 	 */
 	public static function render( $emailBody, $templateData = [], $campaign = null ) {
+		// FluentCRM adds the open pixel after this, from this campaign object's settings.
+		self::turnOffTracking( $campaign );
+
 		$body       = is_array( $templateData ) && isset( $templateData['email_body'] ) ? (string) $templateData['email_body'] : (string) $emailBody;
+		// Automation emails get click tracking when queued, before any per-email filter runs.
+		$body       = self::restoreTrackedLinks( $body );
 		$pre_header = is_array( $templateData ) && isset( $templateData['preHeader'] ) ? trim( (string) $templateData['preHeader'] ) : '';
 
 		$hidden_pre_header = '' === $pre_header
@@ -79,15 +84,7 @@ class PersonalTemplate {
 	 */
 	public static function disableTracking( $emailBody, $subscriber = null, $emailModel = null ) {
 		try {
-			$campaign = self::campaignOf( $emailModel );
-			if ( null === $campaign ) {
-				return $emailBody;
-			}
-
-			$settings                  = is_array( $campaign->settings ) ? $campaign->settings : [];
-			$settings['open_tracker']  = 'no';
-			$settings['click_tracker'] = 'no';
-			$campaign->settings        = $settings;
+			self::turnOffTracking( self::campaignOf( $emailModel ) );
 		} catch ( \Throwable $e ) {
 			error_log( 'PersonalTemplate::disableTracking: ' . $e->getMessage() );
 		}
@@ -111,6 +108,69 @@ class PersonalTemplate {
 			error_log( 'PersonalTemplate::disableUnsubscribeHeader: ' . $e->getMessage() );
 			return $enabled;
 		}
+	}
+
+	/**
+	 * Sets the campaign's open and click tracking to off, in memory only.
+	 *
+	 * @param mixed $campaign Campaign model, or null.
+	 */
+	private static function turnOffTracking( $campaign ): void {
+		if ( ! is_object( $campaign ) ) {
+			return;
+		}
+
+		$settings                  = is_array( $campaign->settings ) ? $campaign->settings : [];
+		$settings['open_tracker']  = 'no';
+		$settings['click_tracker'] = 'no';
+		$campaign->settings        = $settings;
+	}
+
+	/**
+	 * Swaps each click-tracking link (`<site>?ns_url=<short>&mid=…`) back to the URL it stands for.
+	 *
+	 * Smart Links stay tracked: they only work through FluentCRM's redirect.
+	 *
+	 * @param string $html Email body.
+	 * @return string
+	 */
+	public static function restoreTrackedLinks( string $html ): string {
+		if ( false === strpos( $html, 'ns_url=' ) ) {
+			return $html;
+		}
+
+		$restored = preg_replace_callback(
+			'/href=(["\'])([^"\']*ns_url=[^"\']*)\1/i',
+			function ( $match ) {
+				$query = (string) wp_parse_url( html_entity_decode( $match[2], ENT_QUOTES ), PHP_URL_QUERY );
+				parse_str( $query, $args );
+				$short    = isset( $args['ns_url'] ) && is_string( $args['ns_url'] ) ? $args['ns_url'] : '';
+				$original = '' === $short ? null : self::originalUrl( $short );
+
+				$keep_tracked = null === $original || false !== strpos( $original, 'smart_url' );
+
+				return $keep_tracked ? $match[0] : 'href=' . $match[1] . esc_url( $original ) . $match[1];
+			},
+			$html
+		);
+
+		return is_string( $restored ) ? $restored : $html;
+	}
+
+	/**
+	 * The URL FluentCRM stored for a click-tracking short code, or null.
+	 *
+	 * @param string $short Short code from `ns_url`.
+	 */
+	private static function originalUrl( string $short ): ?string {
+		if ( ! class_exists( '\FluentCrm\App\Models\UrlStores' ) ) {
+			return null;
+		}
+
+		$row = \FluentCrm\App\Models\UrlStores::getRowByShort( $short );
+		$url = is_object( $row ) && isset( $row->url ) ? (string) $row->url : '';
+
+		return '' === $url ? null : $url;
 	}
 
 	/**
