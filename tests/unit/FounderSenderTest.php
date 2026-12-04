@@ -264,6 +264,15 @@ class FounderSenderTest extends TestCase {
 		$this->assertContains( 'List-Id: ' . FounderSender::LIST_ID, $atts['headers'] );
 	}
 
+	/**
+	 * PHPMailer Q-encodes a custom header value longer than 63 - (8 + strlen('us-ascii')) characters
+	 * when building SES emails, which breaks the `<id>` Gmail's `list:` filter matches on.
+	 */
+	public function test_list_id_is_short_enough_to_send_unencoded() {
+		$this->assertLessThanOrEqual( 47, strlen( FounderSender::LIST_ID ) );
+		$this->assertMatchesRegularExpression( '/^<[a-z0-9.-]+>$/', FounderSender::LIST_ID );
+	}
+
 	public function test_list_id_is_not_added_to_other_emails_or_duplicated() {
 		$plain = $this->send( [ 'From: Team GravityKit <hello@gravitykit.com>' ] );
 		$this->assertSame( [ 'From: Team GravityKit <hello@gravitykit.com>' ], $plain['headers'] );

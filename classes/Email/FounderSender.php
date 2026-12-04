@@ -21,8 +21,11 @@ class FounderSender {
 	/**
 	 * Added to every founder email. Gmail filters cannot match `X-` headers but can match this one:
 	 * `list:founder-emails.gravitykit.com`.
+	 *
+	 * No display name: Gravity SMTP builds SES emails with PHPMailer's `mail` line limit, which
+	 * encodes any custom header value over 47 characters, and an encoded `<id>` is not a valid List-Id.
 	 */
-	public const LIST_ID = 'GravityKit founder emails <founder-emails.gravitykit.com>';
+	public const LIST_ID = '<founder-emails.gravitykit.com>';
 
 	/**
 	 * Founder emails must stay on the domain whose DMARC alignment was checked.
