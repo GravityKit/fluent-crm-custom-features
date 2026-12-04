@@ -53,11 +53,11 @@ class PersonalReply {
 	private static $active = null;
 
 	/**
-	 * PHPMailer's mode before a reply switched it, or null.
+	 * Whether a reply switched PHPMailer from `mail` to `smtp`.
 	 *
-	 * @var string|null
+	 * @var bool
 	 */
-	private static $mailer_was = null;
+	private static $mailer_switched = false;
 
 	/**
 	 * Adds the hooks.
@@ -105,7 +105,6 @@ class PersonalReply {
 				'reply'    => $reply,
 			];
 		} catch ( \Throwable $e ) {
-			self::$pending = null;
 			error_log( 'PersonalReply::prepare: ' . $e->getMessage() );
 		}
 
@@ -133,7 +132,8 @@ class PersonalReply {
 
 			$atts['headers'] = $split['headers'];
 
-			$is_ours = null !== self::$token && null !== self::$pending && hash_equals( self::$token, $split['marker'] );
+			// prepare() creates the token before it sets $pending.
+			$is_ours = null !== self::$pending && hash_equals( self::$token, $split['marker'] );
 			if ( ! $is_ours ) {
 				self::restoreMailer();
 				return $atts;
@@ -166,7 +166,7 @@ class PersonalReply {
 	 * @param mixed $connector The Gravity SMTP connector sending the email.
 	 */
 	public static function afterConnectorInit( $email_id = 0, $connector = null ): void {
-		$is_reply = null !== ( self::$active['reply'] ?? null );
+		$is_reply = self::isActiveReply();
 		$is_ses   = is_a( $connector, 'Gravity_Forms\Gravity_SMTP\Connectors\Types\Connector_Amazon' );
 
 		if ( $is_reply && $is_ses ) {
@@ -185,7 +185,7 @@ class PersonalReply {
 	 * @return mixed
 	 */
 	public static function keepReferences( $headers ) {
-		if ( null === ( self::$active['reply'] ?? null ) || ! is_array( $headers ) ) {
+		if ( ! self::isActiveReply() || ! is_array( $headers ) ) {
 			return $headers;
 		}
 
@@ -390,8 +390,8 @@ class PersonalReply {
 	public static function reset(): void {
 		self::$token      = null;
 		self::$pending    = null;
-		self::$active     = null;
-		self::$mailer_was = null;
+		self::$active          = null;
+		self::$mailer_switched = false;
 	}
 
 	/**
@@ -420,7 +420,7 @@ class PersonalReply {
 		// The contact's last sent email from earlier in this automation.
 		$earlier = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT ce.id, ce.campaign_id, ce.email_subject, ce.email_headers, ce.scheduled_at, ce.updated_at
+				"SELECT ce.id, ce.email_subject, ce.email_headers, ce.scheduled_at, ce.updated_at, c.email_body, c.design_template
 				FROM {$wpdb->prefix}fc_campaign_emails ce
 				INNER JOIN {$wpdb->prefix}fc_campaigns c ON c.id = ce.campaign_id
 				WHERE c.parent_id = %d AND c.type = %s AND ce.subscriber_id = %d AND ce.status = %s AND ce.id < %d
@@ -455,28 +455,19 @@ class PersonalReply {
 			'subject'     => self::replySubject( $subject ),
 			'in_reply_to' => $stored['id'],
 			'references'  => self::references( $stored['references'], $stored['id'] ),
-			'quote'       => self::quoteHtml( $sent_at, self::fromOf( $earlier->email_headers ), self::bodyOf( (int) $earlier->campaign_id, $subscriber ) ),
+			'quote'       => self::quoteHtml( $sent_at, self::fromOf( $earlier->email_headers ), self::bodyOf( $earlier, $subscriber ) ),
 		];
 	}
 
 	/**
 	 * The earlier email's body, rendered for this contact the way FluentCRM's preview does.
 	 *
-	 * @param int   $campaign_id Earlier email's campaign.
-	 * @param mixed $subscriber  Recipient.
+	 * @param object $earlier    Earlier email row with its campaign's `email_body` and `design_template`.
+	 * @param mixed  $subscriber Recipient.
 	 */
-	private static function bodyOf( int $campaign_id, $subscriber ): string {
-		global $wpdb;
-
-		$campaign = $wpdb->get_row(
-			$wpdb->prepare( "SELECT email_body, design_template FROM {$wpdb->prefix}fc_campaigns WHERE id = %d", $campaign_id )
-		);
-		if ( ! is_object( $campaign ) ) {
-			return '';
-		}
-
-		$body = (string) $campaign->email_body;
-		if ( in_array( $campaign->design_template, self::RAW_TEMPLATES, true ) ) {
+	private static function bodyOf( $earlier, $subscriber ): string {
+		$body = (string) $earlier->email_body;
+		if ( in_array( $earlier->design_template, self::RAW_TEMPLATES, true ) ) {
 			$body = wp_unslash( $body );
 		} elseif ( class_exists( '\FluentCrm\App\Services\BlockParser' ) ) {
 			$body = ( new \FluentCrm\App\Services\BlockParser( $subscriber ) )->parse( $body );
@@ -491,7 +482,9 @@ class PersonalReply {
 	 * @param mixed $stored_headers The email row's `email_headers`.
 	 */
 	private static function fromOf( $stored_headers ): string {
-		$headers = maybe_unserialize( $stored_headers );
+		$headers = class_exists( '\FluentCrm\App\Services\Helper' )
+			? \FluentCrm\App\Services\Helper::safeUnserialize( $stored_headers )
+			: maybe_unserialize( $stored_headers );
 		$from    = is_array( $headers ) ? (string) ( $headers['From'] ?? '' ) : '';
 
 		if ( '' === $from && class_exists( '\FluentCrm\App\Services\Helper' ) ) {
@@ -555,6 +548,12 @@ class PersonalReply {
 	 * @return array{headers:string|array,marker:string}|null
 	 */
 	private static function splitMarker( $headers ): ?array {
+		// Runs for every email on the site, twice under Gravity SMTP.
+		$raw = is_array( $headers ) ? implode( "\n", array_filter( $headers, 'is_string' ) ) : (string) $headers;
+		if ( false === stripos( $raw, self::HEADER ) ) {
+			return null;
+		}
+
 		$was_string = is_string( $headers );
 		$lines      = $was_string ? preg_split( '/\r\n|\r|\n/', $headers ) : ( is_array( $headers ) ? $headers : [] );
 		$marker     = null;
@@ -586,9 +585,9 @@ class PersonalReply {
 	private static function useLongHeaders(): void {
 		global $phpmailer;
 
-		if ( null === self::$mailer_was && is_object( $phpmailer ) && 'mail' === ( $phpmailer->Mailer ?? null ) ) {
-			self::$mailer_was    = 'mail';
-			$phpmailer->Mailer = 'smtp';
+		if ( ! self::$mailer_switched && is_object( $phpmailer ) && 'mail' === ( $phpmailer->Mailer ?? null ) ) {
+			self::$mailer_switched = true;
+			$phpmailer->Mailer     = 'smtp';
 		}
 	}
 
@@ -598,11 +597,18 @@ class PersonalReply {
 	private static function restoreMailer(): void {
 		global $phpmailer;
 
-		if ( null !== self::$mailer_was && is_object( $phpmailer ) ) {
-			$phpmailer->Mailer = self::$mailer_was;
+		if ( self::$mailer_switched && is_object( $phpmailer ) ) {
+			$phpmailer->Mailer = 'mail';
 		}
 
-		self::$mailer_was = null;
+		self::$mailer_switched = false;
+	}
+
+	/**
+	 * Whether the email being sent is a reply.
+	 */
+	private static function isActiveReply(): bool {
+		return null !== ( self::$active['reply'] ?? null );
 	}
 
 	/**

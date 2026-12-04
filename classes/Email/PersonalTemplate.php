@@ -23,8 +23,9 @@ class PersonalTemplate {
 	 */
 	public static function register(): void {
 		add_filter( 'fluent_crm/email_design_templates', [ self::class, 'addTemplate' ], 20, 1 );
-		add_filter( 'fluent_crm/email-design-template-' . self::ID, [ self::class, 'render' ], 10, 3 );
-		add_filter( 'fluent_crm/email-design-template-' . self::REPLY_ID, [ self::class, 'render' ], 10, 3 );
+		foreach ( [ self::ID, self::REPLY_ID ] as $id ) {
+			add_filter( 'fluent_crm/email-design-template-' . $id, [ self::class, 'render' ], 10, 3 );
+		}
 		// Runs before FluentCRM adds click tracking and the open pixel (CampaignEmail::getEmailBody()).
 		add_filter( 'fluentcrm_email_body_text', [ self::class, 'disableTracking' ], 999, 3 );
 		add_filter( 'fluent_crm/enable_unsub_header', [ self::class, 'disableUnsubscribeHeader' ], 20, 4 );
@@ -44,21 +45,20 @@ class PersonalTemplate {
 		// The editor's style panel expects a config; "Plain Left" is the closest look.
 		$config = $templates['classic']['config'] ?? [];
 
-		$templates[ self::ID ] = [
-			'id'            => self::ID,
-			'label'         => __( 'Personal', 'fluent-crm-custom-features' ),
-			'image'         => self::image( false ),
-			'config'        => $config,
-			'use_gutenberg' => true,
+		$labels = [
+			self::ID       => __( 'Personal', 'fluent-crm-custom-features' ),
+			self::REPLY_ID => __( 'Personal reply', 'fluent-crm-custom-features' ),
 		];
 
-		$templates[ self::REPLY_ID ] = [
-			'id'            => self::REPLY_ID,
-			'label'         => __( 'Personal reply', 'fluent-crm-custom-features' ),
-			'image'         => self::image( true ),
-			'config'        => $config,
-			'use_gutenberg' => true,
-		];
+		foreach ( $labels as $id => $label ) {
+			$templates[ $id ] = [
+				'id'            => $id,
+				'label'         => $label,
+				'image'         => self::image( self::REPLY_ID === $id ),
+				'config'        => $config,
+				'use_gutenberg' => true,
+			];
+		}
 
 		return $templates;
 	}

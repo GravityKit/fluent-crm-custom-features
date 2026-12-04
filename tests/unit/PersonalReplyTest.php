@@ -15,7 +15,6 @@ class PersonalReplyFakeWpdb {
 	public $prefix     = 'wp_';
 	public $last_error = '';
 	public $earlier    = null;
-	public $campaign   = null;
 	public $meta       = [];
 	public $inserts    = [];
 	public $queries    = [];
@@ -26,7 +25,7 @@ class PersonalReplyFakeWpdb {
 
 	public function get_row( $prepared ) {
 		$this->queries[] = $prepared;
-		return false !== strpos( $prepared[0], 'fc_campaign_emails' ) ? $this->earlier : $this->campaign;
+		return $this->earlier;
 	}
 
 	public function get_var( $prepared ) {
@@ -73,15 +72,12 @@ class PersonalReplyTest extends TestCase {
 	}
 
 	private function withEarlierEmail(): void {
-		$this->wpdb->earlier  = (object) [
-			'id'            => 880,
-			'campaign_id'   => 11029,
-			'email_subject' => 'Your GravityView license',
-			'email_headers' => serialize( [ 'From' => 'Zack with GravityKit <hello@gravitykit.com>' ] ),
-			'scheduled_at'  => '2026-12-02 15:14:00',
-			'updated_at'    => '2026-12-02 15:14:05',
-		];
-		$this->wpdb->campaign = (object) [
+		$this->wpdb->earlier = (object) [
+			'id'              => 880,
+			'email_subject'   => 'Your GravityView license',
+			'email_headers'   => serialize( [ 'From' => 'Zack with GravityKit <hello@gravitykit.com>' ] ),
+			'scheduled_at'    => '2026-12-02 15:14:00',
+			'updated_at'      => '2026-12-02 15:14:05',
 			'email_body'      => '<p>Thanks for buying GravityView.</p>',
 			'design_template' => 'raw_html',
 		];
