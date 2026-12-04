@@ -52,6 +52,10 @@ function sanitize_key( $key ) {
 	return preg_replace( '/[^a-z0-9_\-]/', '', strtolower( (string) $key ) );
 }
 
+function esc_url( $url ) {
+	return (string) $url;
+}
+
 function esc_url_raw( $url ) {
 	return (string) $url;
 }
