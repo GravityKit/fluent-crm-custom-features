@@ -50,6 +50,7 @@ class LinkClickRulesTest extends TestCase {
 		$this->assertSame( [ [ 'whereRaw', '1 = 0' ] ], $query->calls );
 	}
 
+	// clickerIds() keeps results for the request, keyed by the words, so each test uses its own word.
 	public function test_a_click_counts_when_one_email_was_clicked_by_a_person(): void {
 		// Contact 2 scanned email 10 but clicked by hand in email 11; contact 3 only scanned.
 		$GLOBALS['wpdb'] = new FakeClicksDb(
@@ -172,17 +173,22 @@ class FakeClicksDb {
 	 * @param int[]            $url_ids      Matching link IDs.
 	 */
 	public function __construct( array $pairs, array $scanner_rows, array $url_ids = [ 1 ] ) {
-		$to_rows            = function ( array $list ) {
-			return array_map(
-				function ( $p ) {
-					return [ 'subscriber_id' => $p[0], 'campaign_id' => $p[1] ];
-				},
-				$list
-			);
-		};
-		$this->pairs        = $to_rows( $pairs );
-		$this->scanner_rows = $to_rows( $scanner_rows );
+		$this->pairs        = self::rows( $pairs );
+		$this->scanner_rows = self::rows( $scanner_rows );
 		$this->url_ids      = $url_ids;
+	}
+
+	/**
+	 * @param array<int,int[]> $list [ subscriber_id, campaign_id ] pairs.
+	 *
+	 * @return array<int,array<string,int>>
+	 */
+	private static function rows( array $list ): array {
+		$rows = [];
+		foreach ( $list as $pair ) {
+			$rows[] = [ 'subscriber_id' => $pair[0], 'campaign_id' => $pair[1] ];
+		}
+		return $rows;
 	}
 
 	public function esc_like( $text ) {
@@ -190,15 +196,14 @@ class FakeClicksDb {
 	}
 
 	public function prepare( $query, ...$args ) {
-		$args = ( 1 === count( $args ) && is_array( $args[0] ) ) ? $args[0] : $args;
-		return vsprintf( str_replace( [ '%d', '%s' ], [ '%d', "'%s'" ], $query ), $args );
+		return vsprintf( str_replace( '%s', "'%s'", $query ), $args );
 	}
 
 	public function get_col( $sql ) {
 		return $this->url_ids;
 	}
 
-	public function get_results( $sql, $output = 'OBJECT' ) {
+	public function get_results( $sql ) {
 		if ( false !== strpos( $sql, 'GROUP BY' ) ) {
 			$this->scanner_sql = $sql;
 			return $this->scanner_rows;

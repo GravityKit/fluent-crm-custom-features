@@ -18,44 +18,28 @@ namespace CustomCRM;
  */
 class LinkClickRules {
 
-	/**
-	 * Provider key: the group name FluentCRM routes to `fluentcrm_contacts_filter_{provider}`.
-	 */
+	/** Provider key: the group name FluentCRM routes to `fluentcrm_contacts_filter_{provider}`. */
 	const PROVIDER = 'link_clicks';
 
-	/**
-	 * Property: the address of the clicked link contains one of the words.
-	 */
+	/** Property: the clicked link's address contains one of the words. */
 	const PROPERTY_URL_CONTAINS = 'url_contains';
 
-	/**
-	 * Operator: clicked a matching link, scanner clicks left out.
-	 */
+	/** Operator: clicked a matching link, scanner clicks left out. */
 	const OPERATOR_CLICKED = 'clicked';
 
-	/**
-	 * Operator: clicked a matching link, scanner clicks included.
-	 */
+	/** Operator: clicked a matching link, scanner clicks included. */
 	const OPERATOR_CLICKED_COUNT_SCANNERS = 'clicked_count_scanners';
 
-	/**
-	 * Operator: never clicked a matching link (scanner clicks don't count as a click).
-	 */
+	/** Operator: never clicked a matching link; a scanner's click is not a click. */
 	const OPERATOR_NOT_CLICKED = 'not_clicked';
 
-	/**
-	 * A contact's clicks in one email are a scanner's when they reach this many different links...
-	 */
+	/** Scanner rule: different links clicked in one email... */
 	const SCANNER_MIN_LINKS = 3;
 
-	/**
-	 * ...within this many seconds of their first click in that email.
-	 */
+	/** ...within this many seconds. */
 	const SCANNER_MAX_SECONDS = 10;
 
-	/**
-	 * Most words one condition takes, so a pasted list can't build an unbounded query.
-	 */
+	/** Most words one condition takes, so a pasted list can't build an unbounded query. */
 	const MAX_WORDS = 50;
 
 	/**
@@ -113,31 +97,23 @@ class LinkClickRules {
 				continue;
 			}
 
-			$operator = $filter['operator'] ?? self::OPERATOR_CLICKED;
-			$words    = self::parseWords( $filter['value'] ?? '' );
-
-			// Fail closed: an empty condition must not put the whole list in a segment.
-			if ( ! $words ) {
-				$query->whereRaw( '1 = 0' );
-				continue;
-			}
-
+			$operator       = $filter['operator'] ?? self::OPERATOR_CLICKED;
+			$is_never       = ( self::OPERATOR_NOT_CLICKED === $operator );
 			$count_scanners = ( self::OPERATOR_CLICKED_COUNT_SCANNERS === $operator );
-			$clicker_ids    = self::clickerIds( $words, $count_scanners );
+			$words          = self::parseWords( $filter['value'] ?? '' );
+			$clicker_ids    = $words ? self::clickerIds( $words, $count_scanners ) : [];
 
-			if ( self::OPERATOR_NOT_CLICKED === $operator ) {
-				if ( $clicker_ids ) {
-					$query->whereNotIn( 'id', $clicker_ids );
-				}
-				continue;
-			}
+			// Fail closed: a blank condition must not put the whole list in a segment.
+			$matches_nobody = ! $words || ( ! $is_never && ! $clicker_ids );
 
-			if ( ! $clicker_ids ) {
+			if ( $matches_nobody ) {
 				$query->whereRaw( '1 = 0' );
-				continue;
+			} elseif ( ! $is_never ) {
+				$query->whereIn( 'id', $clicker_ids );
+			} elseif ( $clicker_ids ) {
+				$query->whereNotIn( 'id', $clicker_ids );
 			}
-
-			$query->whereIn( 'id', $clicker_ids );
+			// "Never clicked" with nobody having clicked leaves the list as it is.
 		}
 	}
 
@@ -168,21 +144,35 @@ class LinkClickRules {
 	/**
 	 * IDs of contacts who clicked a link containing any of the words.
 	 *
+	 * The contacts list runs the same filter for its count and for each page, so results are
+	 * kept for the rest of the request.
+	 *
 	 * @param string[] $words          Lowercase match words.
 	 * @param bool     $count_scanners Whether a scanner's clicks count.
 	 *
 	 * @return int[]
 	 */
 	public static function clickerIds( array $words, $count_scanners ) {
-		global $wpdb;
-
-		// The contacts list runs the same filter for its count and for each page.
 		static $cache = [];
 		$cache_key    = md5( wp_json_encode( [ $words, (bool) $count_scanners ] ) );
 
-		if ( isset( $cache[ $cache_key ] ) ) {
-			return $cache[ $cache_key ];
+		if ( ! isset( $cache[ $cache_key ] ) ) {
+			$cache[ $cache_key ] = self::findClickerIds( $words, $count_scanners );
 		}
+
+		return $cache[ $cache_key ];
+	}
+
+	/**
+	 * Query the clicks behind clickerIds().
+	 *
+	 * @param string[] $words          Lowercase match words.
+	 * @param bool     $count_scanners Whether a scanner's clicks count.
+	 *
+	 * @return int[]
+	 */
+	private static function findClickerIds( array $words, $count_scanners ) {
+		global $wpdb;
 
 		$metrics = $wpdb->prefix . 'fc_campaign_url_metrics';
 		$urls    = $wpdb->prefix . 'fc_url_stores';
@@ -197,7 +187,6 @@ class LinkClickRules {
 		$url_ids = array_map( 'intval', $wpdb->get_col( "SELECT id FROM `{$urls}` WHERE " . implode( ' OR ', $likes ) ) );
 
 		if ( ! $url_ids ) {
-			$cache[ $cache_key ] = [];
 			return [];
 		}
 
@@ -211,45 +200,42 @@ class LinkClickRules {
 			ARRAY_A
 		);
 
-		$clickers = [];
-		foreach ( $pairs as $pair ) {
-			$clickers[ (int) $pair['subscriber_id'] ] = true;
+		$clicker_ids = array_values( array_unique( array_map( 'intval', array_column( $pairs, 'subscriber_id' ) ) ) );
+
+		if ( $count_scanners || ! $clicker_ids ) {
+			return $clicker_ids;
 		}
 
-		if ( ! $count_scanners && $clickers ) {
-			// Every email in which these contacts' clicks look like a scanner's.
-			$scanner_rows = $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT subscriber_id, campaign_id
-					FROM `{$metrics}` FORCE INDEX (subscriber_id)
-					WHERE subscriber_id IN (" . implode( ',', array_keys( $clickers ) ) . ")
-						AND type = 'click'
-					GROUP BY subscriber_id, campaign_id
-					HAVING COUNT(DISTINCT url_id) >= %d
-						AND TIMESTAMPDIFF(SECOND, MIN(created_at), MAX(created_at)) <= %d",
-					self::SCANNER_MIN_LINKS,
-					self::SCANNER_MAX_SECONDS
-				),
-				ARRAY_A
-			);
-
-			$scanner_emails = [];
-			foreach ( $scanner_rows as $row ) {
-				$scanner_emails[ $row['subscriber_id'] . ':' . $row['campaign_id'] ] = true;
-			}
-
-			// A contact counts when at least one of their matching clicks came from a person.
-			$clickers = [];
-			foreach ( $pairs as $pair ) {
-				if ( ! isset( $scanner_emails[ $pair['subscriber_id'] . ':' . $pair['campaign_id'] ] ) ) {
-					$clickers[ (int) $pair['subscriber_id'] ] = true;
-				}
-			}
-		}
+		// Every email in which these contacts' clicks look like a scanner's.
+		$scanner_rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT subscriber_id, campaign_id
+				FROM `{$metrics}` FORCE INDEX (subscriber_id)
+				WHERE subscriber_id IN (" . implode( ',', $clicker_ids ) . ")
+					AND type = 'click'
+				GROUP BY subscriber_id, campaign_id
+				HAVING COUNT(DISTINCT url_id) >= %d
+					AND TIMESTAMPDIFF(SECOND, MIN(created_at), MAX(created_at)) <= %d",
+				self::SCANNER_MIN_LINKS,
+				self::SCANNER_MAX_SECONDS
+			),
+			ARRAY_A
+		);
 		// phpcs:enable
 
-		$cache[ $cache_key ] = array_keys( $clickers );
+		$scanner_emails = [];
+		foreach ( $scanner_rows as $row ) {
+			$scanner_emails[ $row['subscriber_id'] . ':' . $row['campaign_id'] ] = true;
+		}
 
-		return $cache[ $cache_key ];
+		// A contact counts when at least one of their matching clicks came from a person.
+		$people = [];
+		foreach ( $pairs as $pair ) {
+			if ( ! isset( $scanner_emails[ $pair['subscriber_id'] . ':' . $pair['campaign_id'] ] ) ) {
+				$people[ (int) $pair['subscriber_id'] ] = true;
+			}
+		}
+
+		return array_keys( $people );
 	}
 }
