@@ -48,7 +48,7 @@ Deleting the old `fc_funnel_subscribers` run is not enough. FluentCRM skips any 
 
 ### Known issues
 
-- **Upgrade emails don't check license ownership.** Software Licensing lets any email check out an upgrade for any license key, and the upgrade driver doesn't check the cart email owns the license. An email can tell someone about "your current license" when it isn't theirs.
+- **Upgrade cart emails don't check license ownership.** The upgrade driver doesn't check that the cart's email belongs to the license's owner, so an email can tell someone about "your current license" when it isn't theirs. Buying is still blocked: see the Software Licensing rule under "License upgrade merge tags".
 - On live cart 32 (2026-09-30) the 60-minute wait before upgrade email 1 took 29 seconds. It was probably forced by a test; confirm before relying on the timing.
 
 ## Smart Links (`SmartLinkHandler`, `SmartLinkConfirm`)
@@ -84,7 +84,8 @@ Records when an upgrade or manual renewal starts and completes, apart from the c
 - Targets live in `classes/Upgrades/UpgradeTargets.php` (filter `customcrm/upgrade_targets`). Today only `lifetime` (download 843058, smallest non-Legacy option that covers the license's sites).
 - Every tag returns its default on any error, an unknown target or key, or when option `customcrm_upgrade_tags_disabled` is truthy (the kill switch).
 - `upgrade_cost` uses the store's `gk_upgrade_cost_shown()` (the cart's $1 minimum on top of Software Licensing's cost). It drops a cent or so a day.
-- Software Licensing refuses to upgrade an **expired** license ("must be renewed before it can be upgraded"), and only the license's owner, logged in, can buy an upgrade.
+- Software Licensing refuses to upgrade an **expired** license ("must be renewed before it can be upgraded").
+- **At checkout, only the license's owner, logged in, can buy its upgrade.** Anyone can put an upgrade in their cart from the link (`edd_sl_add_upgrade_to_cart()`), but `edd_sl_validate_upgrade_in_cart()` (`license-upgrades.php`, hooked on `edd_checkout_error_checks`) stops checkout with "Please log into your account to upgrade your license" unless the logged-in user is the license's `user_id`. It skips licenses with no `user_id`: anyone can buy those upgrades. On live (Software Licensing 3.9.7, 2026-12-01) that is 10 of 7,300 active or inactive licenses.
 - Unit tests: `composer install && vendor/bin/phpunit`. Store checks: `tests/gkclone/upgrade-merge-tag-checks.php` (read-only).
 
 ## Upgrade email wording
@@ -125,6 +126,22 @@ Delivers a campaign on its picked date, inside a window (8:00-11:00 by default) 
   - Both are created on demand with `dbDelta` behind a version option.
 - **After a FluentCRM update,** run the checks below before the next local-time campaign. The plugin relies on `CampaignProcessor::processEmails()`, `Helper::acquireDbLock()`, the `fc_campaign_emails` columns, `fluentcrm_process_scheduled_tasks_init`, `fluent_crm/campaign_scheduled`, `fluent_crm/email_url_clicked` and the MCP ability name `fluent-crm/change-campaign-status`. If the panel's anchors in the schedule step change, the checkbox does not show; a campaign already set to local time still plans normally.
 - Checks: `tests/gkclone/local-time-checks.php`, run with `wp eval-file` in a gkclone container, inside a rolled-back transaction. Also `docker cp fluent-crm-custom-features.php` to `/tmp/` in the container, or the check that the bootstrap adds the MCP guard at load time is skipped. The panel itself was checked in a headless browser against FluentCRM 3.2.0's schedule step.
+
+## Founder sender (`classes/Email/FounderSender.php`)
+
+Lets a FluentCRM email send From a founder address instead of hello@, for personal follow-ups ("Re: …" a few minutes after an automated email). Gravity SMTP forces From hello@ on every connector, so FluentCRM's "Set Custom From Name and Email" did nothing before this.
+
+- **Off until the option lists a sender:** `wp option update customcrm_founder_senders '{"<address>@gravitykit.com":{"name":"<Name>","reply_to":"<address>@gravitykit.com"}}' --format=json`. Delete the option to turn it off; it takes effect on the next email. Addresses outside `@gravitykit.com` are ignored.
+- **Only FluentCRM emails change.** `fluent_crm/email_headers` adds an `X-GK-Founder-Sender` header with a per-request token when the email's From is on the list; the `wp_mail` filter strips it and arms only for a matching token; while armed, `option_gravitysmtp_mailgun` swaps the forced From, name and Reply-To; `gravitysmtp_after_mail_updated` disarms. A Gravity Forms or EDD email with the same From still goes out as hello@.
+- **From name** is what the FluentCRM email sets, else the option's `name`. **Reply-To** is always the option's `reply_to` (default: the sender); the email's own Reply-To fields are ignored.
+- **Founder emails go through Mailgun only, with no backup retry** (`gravitysmtp_connector_for_sending`, priority 99, Gravity SMTP's `force` form). Everything else keeps SES first and Mailgun as backup (`GRAVITYSMTP_INTEGRATION_PRIMARY` / `_BACKUP` in `wp-convesio.php`). The SES user `ses-gravitykit-website` may only send as hello@ and was left that way on purpose (2026-12-03): the Mailgun key on the same server can already send as any `@gravitykit.com` address, so widening SES added risk for no gain. If Mailgun is down, a founder email fails rather than falling back.
+- **Sender picker:** FluentCRM's From Email box becomes a dropdown (still accepts typing) when `fluent_crm/verfied_email_senders` (FluentCRM's spelling) returns addresses. `addPickerSenders()` adds FluentCRM's global From address and every allowlisted sender. FluentCRM fills that list from FluentSMTP only, which we don't use, so it was empty before.
+- **Founder emails carry `List-Id: GravityKit founder emails <founder-emails.gravitykit.com>`** (unless one is already set), so a Gmail filter can match them with `list:founder-emails.gravitykit.com`. Gmail filters cannot match `X-` headers.
+- **Gravity SMTP "Resend" sends From hello@** (a new request, no token).
+- **Settings writes while armed keep the stored sender.** Gravity SMTP's `Opts_Data_Store::save()` writes back the whole option as read, so `pre_update_option_gravitysmtp_<connector>` puts the stored From, name and Reply-To back (`keepStoredSender()`). Without it, an OAuth token refresh mid-send or a save after an attempt that never wrote its status would store the founder address.
+- Filters: `customcrm/founder_sender/enabled`, `customcrm/founder_sender/senders`, `customcrm/founder_sender/connector` (default `mailgun`).
+- **After a Gravity SMTP update,** re-check: `Connector_Base::get_from()` still reads the forced From from settings, `Opts_Data_Store::get_opts()` still calls `get_option( 'gravitysmtp_<name>' )`, `Mail_Handler::mail()` and `Connector_Base::init()` still pass the original headers through the `wp_mail` filter, `Event_Model::update()` still fires `gravitysmtp_after_mail_updated`, and `Mail_Handler::mail()` still honors `[ 'force' => true, 'connector' => … ]` from `gravitysmtp_connector_for_sending`. A `GRAVITYSMTP_<CONNECTOR>_FROM_EMAIL` constant would override all of this.
+- Unit tests: `tests/unit/FounderSenderTest.php`.
 
 ## Copy rules (Zack)
 
