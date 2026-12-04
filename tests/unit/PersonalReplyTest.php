@@ -5,7 +5,7 @@ use CustomCRM\Email\PersonalTemplate;
 use PHPUnit\Framework\TestCase;
 
 if ( ! class_exists( 'Gravity_Forms\\Gravity_SMTP\\Connectors\\Types\\Connector_Amazon' ) ) {
-	eval( 'namespace Gravity_Forms\\Gravity_SMTP\\Connectors\\Types; class Connector_Amazon {}' );
+	eval( 'namespace Gravity_Forms\\Gravity_SMTP\\Connectors\\Types; class Connector_Amazon { public $headers = []; public function get_att( $name, $default = "" ) { return "headers" === $name ? $this->headers : $default; } }' );
 }
 
 /**
@@ -15,6 +15,7 @@ class PersonalReplyFakeWpdb {
 	public $prefix     = 'wp_';
 	public $last_error = '';
 	public $earlier    = null;
+	public $reply_step = null;
 	public $meta       = [];
 	public $inserts    = [];
 	public $queries    = [];
@@ -30,6 +31,9 @@ class PersonalReplyFakeWpdb {
 
 	public function get_var( $prepared ) {
 		$this->queries[] = $prepared;
+		if ( false !== strpos( $prepared[0], 'fc_campaigns' ) ) {
+			return $this->reply_step;
+		}
 		return $this->meta[ $prepared[1][1] ] ?? null;
 	}
 
@@ -78,10 +82,8 @@ class PersonalReplyTest extends TestCase {
 			'email_headers'   => serialize( [ 'From' => 'Zack with GravityKit <hello@gravitykit.com>' ] ),
 			'scheduled_at'    => '2026-12-02 15:14:00',
 			'updated_at'      => '2026-12-02 15:14:05',
-			'email_body'      => '<p>Thanks for buying GravityView.</p>',
-			'design_template' => 'raw_html',
 		];
-		$this->wpdb->meta[880] = json_encode( [ 'id' => self::EARLIER_ID, 'references' => '' ] );
+		$this->wpdb->meta[880] = json_encode( [ 'id' => self::EARLIER_ID, 'references' => '', 'body' => '<p>Thanks for buying GravityView.</p>' ] );
 	}
 
 	private function send( array $headers = [ 'Content-Type: text/html; charset=UTF-8' ] ): array {
@@ -143,6 +145,7 @@ class PersonalReplyTest extends TestCase {
 
 		$this->assertSame( [ 57, 'funnel_email_campaign', 12, 'sent', 900 ], $this->wpdb->queries[0][1] );
 		$this->assertStringContainsString( 'ce.status = %s AND ce.id < %d', $this->wpdb->queries[0][0] );
+		$this->assertStringContainsString( 'ce.created_at >= fs.created_at', $this->wpdb->queries[0][0], 'Current run only.' );
 	}
 
 	public function test_second_wp_mail_pass_gives_the_same_result() {
@@ -182,6 +185,29 @@ class PersonalReplyTest extends TestCase {
 		$this->assertSame( 'mail', $GLOBALS['phpmailer']->Mailer );
 	}
 
+	public function test_reply_with_a_bcc_keeps_mail_mode() {
+		$this->withEarlierEmail();
+		$connector          = new \Gravity_Forms\Gravity_SMTP\Connectors\Types\Connector_Amazon();
+		$connector->headers = [ 'From: a@b.c', 'Bcc: audit@gravitykit.com' ];
+
+		PersonalReply::applyReply( $this->send() );
+		PersonalReply::afterConnectorInit( 5, $connector );
+
+		$this->assertSame( 'mail', $GLOBALS['phpmailer']->Mailer );
+	}
+
+	public function test_next_automation_email_puts_mail_mode_back_without_a_log_update() {
+		$this->withEarlierEmail();
+		PersonalReply::applyReply( $this->send() );
+		PersonalReply::afterConnectorInit( 5, new \Gravity_Forms\Gravity_SMTP\Connectors\Types\Connector_Amazon() );
+		$this->assertSame( 'smtp', $GLOBALS['phpmailer']->Mailer );
+
+		$this->wpdb->earlier = null;
+		PersonalReply::applyReply( $this->send() );
+
+		$this->assertSame( 'mail', $GLOBALS['phpmailer']->Mailer );
+	}
+
 	public function test_reply_through_another_connector_leaves_phpmailer_alone() {
 		$this->withEarlierEmail();
 		$atts = $this->send();
@@ -212,6 +238,34 @@ class PersonalReplyTest extends TestCase {
 		$this->assertNull( $this->header( $atts['headers'], 'In-Reply-To' ) );
 		$this->assertStringNotContainsString( 'gmail_quote', $atts['message'] );
 		$this->assertSame( 900, PersonalReply::active()['email_id'], 'Its own Message-ID is still recorded.' );
+	}
+
+	public function test_earlier_email_without_stored_html_gets_a_reply_with_no_quote() {
+		$this->withEarlierEmail();
+		$this->wpdb->meta[880] = json_encode( [ 'id' => self::EARLIER_ID, 'references' => '' ] );
+
+		$atts = PersonalReply::applyReply( $this->send() );
+
+		$this->assertSame( 'Re: Your GravityView license', $atts['subject'] );
+		$this->assertSame( self::EARLIER_ID, $this->header( $atts['headers'], 'In-Reply-To' ) );
+		$this->assertStringNotContainsString( 'gmail_quote', $atts['message'] );
+	}
+
+	public function test_sent_html_is_kept_only_in_an_automation_with_a_reply_step() {
+		PersonalReply::applyReply( $this->send() );
+		$this->assertSame( '', PersonalReply::active()['body'] );
+
+		PersonalReply::reset();
+		$this->wpdb->reply_step = '1311';
+		PersonalReply::applyReply( $this->send() );
+		$this->assertSame( '<div dir="ltr"><p>Hi Sam,</p></div>', PersonalReply::active()['body'] );
+		$this->assertSame( [ 57, 'funnel_email_campaign', 'gk_personal_reply' ], end( $this->wpdb->queries )[1] );
+	}
+
+	public function test_quoted_html_has_no_open_pixel() {
+		$html = '<html><body><p>Hi</p><img src="https://www.gravitykit.com/?fluentcrm=1&#038;route=open&#038;_e_hash=x" alt="" width="1" height="1" /></body></html>';
+
+		$this->assertSame( '<p>Hi</p>', PersonalReply::quotable( $html ) );
 	}
 
 	public function test_earlier_email_without_a_stored_message_id_sends_a_plain_personal_email() {
@@ -265,7 +319,7 @@ class PersonalReplyTest extends TestCase {
 		$this->assertSame( 'wp_fc_meta', $table );
 		$this->assertSame( [ 'gk_campaign_email', 900, 'message_id' ], [ $row['object_type'], $row['object_id'], $row['key'] ] );
 		$this->assertSame(
-			[ 'id' => '<010f01a2-aaaa-000000@us-east-2.amazonses.com>', 'references' => self::EARLIER_ID, 'subject' => 'Re: Your GravityView license' ],
+			[ 'id' => '<010f01a2-aaaa-000000@us-east-2.amazonses.com>', 'references' => self::EARLIER_ID, 'subject' => 'Re: Your GravityView license', 'body' => '' ],
 			json_decode( $row['value'], true )
 		);
 	}
@@ -344,7 +398,7 @@ class PersonalReplyTest extends TestCase {
 
 		$refs = explode( ' ', PersonalReply::references( implode( ' ', $older ) . ' junk <m3@x.com>', '<new@x.com>' ) );
 
-		$this->assertCount( 10, $refs );
+		$this->assertCount( 8, $refs );
 		$this->assertSame( '<new@x.com>', end( $refs ) );
 		$this->assertNotContains( 'junk', $refs );
 		$this->assertSame( '<a@b>', PersonalReply::references( '', '<a@b>' ) );

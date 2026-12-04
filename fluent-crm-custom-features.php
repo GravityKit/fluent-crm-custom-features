@@ -225,7 +225,11 @@ add_action(
 
 		if ( defined( 'FLUENTCRM' ) && apply_filters( 'customcrm/personal_template/enabled', true ) ) {
 			\CustomCRM\Email\PersonalTemplate::register();
-			\CustomCRM\Email\PersonalReply::register();
+
+			// Off: a Personal reply sends as a plain Personal email, and no Message-IDs are recorded.
+			if ( apply_filters( 'customcrm/personal_reply/enabled', true ) ) {
+				\CustomCRM\Email\PersonalReply::register();
+			}
 		}
 	},
 	20
