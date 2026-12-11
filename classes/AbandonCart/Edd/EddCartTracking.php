@@ -36,9 +36,6 @@ class EddCartTracking {
 	/** Days after a renewal or upgrade cart is marked lost that renewing or upgrading its license still counts as recovering it. */
 	private const LOST_RENEWAL_DAYS = 30;
 
-	/** Seconds in which repeat requests for a cart's recovery link count as one click. */
-	private const CLICK_WINDOW = 30;
-
 	/**
 	 * License IDs renewed during this request. Their carts are closed at shutdown, so an order
 	 * completing in the same request marks its own cart recovered first.
@@ -1107,11 +1104,8 @@ class EddCartTracking {
 
 		[ $failed_renewals, $failed_upgrades ] = $this->restoreRecord( $record, (array) $data, true );
 
-		if ( self::isNewClick( (int) $record->id ) ) {
-			$record->click_counts = (int) $record->click_counts + 1;
-		}
-
-		$notes = [];
+		$record->click_counts = (int) $record->click_counts + 1;
+		$notes                = [];
 		if ( $failed_renewals ) {
 			/* translators: %s: license IDs and EDD error codes */
 			$notes[] = sprintf( __( 'Recovery link could not renew license %s; added as a new purchase', 'fluent-crm-custom-features' ), implode( ', ', $failed_renewals ) );
@@ -1132,24 +1126,6 @@ class EddCartTracking {
 
 		wp_safe_redirect( self::emailCheckoutUrl( $record, (array) $data ) );
 		exit;
-	}
-
-	/**
-	 * Whether this request is a click of its own. The host's edge sends a GET that answers with a
-	 * redirect to WordPress twice, so every visit to a recovery link arrives as two requests.
-	 *
-	 * @param int $cart_id Cart row ID.
-	 */
-	private static function isNewClick( int $cart_id ): bool {
-		$key = 'customcrm_ab_cart_click_' . $cart_id;
-
-		if ( get_transient( $key ) ) {
-			return false;
-		}
-
-		set_transient( $key, 1, self::CLICK_WINDOW );
-
-		return true;
 	}
 
 	/**

@@ -63,7 +63,6 @@ function esc_url_raw( $url ) {
 $GLOBALS['test_options'] = [];
 $GLOBALS['test_apply_filters'] = [];
 $GLOBALS['test_transients'] = [];
-$GLOBALS['test_transient_expirations'] = [];
 
 if ( ! defined( 'DAY_IN_SECONDS' ) ) {
 	define( 'DAY_IN_SECONDS', 86400 );
@@ -75,7 +74,6 @@ function get_transient( $name ) {
 
 function set_transient( $name, $value, $expiration = 0 ) {
 	$GLOBALS['test_transients'][ $name ] = $value;
-	$GLOBALS['test_transient_expirations'][ $name ] = $expiration;
 	return true;
 }
 
