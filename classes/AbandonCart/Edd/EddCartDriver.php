@@ -223,6 +223,9 @@ class EddCartDriver extends AbstractCartDriver {
 	/**
 	 * Link that rebuilds the cart and opens checkout.
 	 *
+	 * It starts at checkout, not the home page: the host's edge sends a GET that answers with a
+	 * redirect to WordPress twice, except under /checkout/, and each request counts as a click.
+	 *
 	 * @param AbandonCartModel $cart
 	 * @return string Empty unless the cart's sequence is running.
 	 */
@@ -238,7 +241,7 @@ class EddCartDriver extends AbstractCartDriver {
 				'handler'                    => $this->getHandlerName(),
 				'fc_ab_hash'                 => $cart->checkout_key,
 			],
-			home_url()
+			edd_get_checkout_uri()
 		);
 	}
 
